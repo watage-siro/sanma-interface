@@ -1,0 +1,135 @@
+// Targeted checks for HumanPlayer's offered options, with the JS
+// bridge stubbed out: js_post_request records the request JSON and
+// js_wait_action returns a scripted answer.
+//
+//   g++ -std=c++17 -I<sanma>/engine -I<sanma>/sim -I<sanma>/third_party
+//       -Iwasm <sanma>/engine/shanten.cpp <sanma>/engine/score.cpp
+//       wasm/human_player.cpp test/test_options.cpp -o build/test_options
+//
+// Scenarios:
+//  1. Tenpai hand + winning draw: options offer tsumo AND a riichi
+//     discard; scripted "riichi" and "tsumo" answers map to the
+//     right engine actions.
+//  2. Tenpai hand facing its winning tile: ron is offered and maps.
+//  3. Facing a useless tile: auto-pass WITHOUT asking the UI.
+
+#include <cstring>
+#include <iostream>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+#include "human_player.h"
+
+using namespace sim;
+using nlohmann::json;
+
+// ---- bridge stubs ----
+static std::string g_lastRequest;
+static int g_requestCount = 0;
+static std::string g_nextAction;
+
+extern "C" {
+void js_post_event(const char*, int) {}
+void js_post_request(const char* s, int len) {
+    g_lastRequest.assign(s, static_cast<size_t>(len));
+    ++g_requestCount;
+}
+int js_wait_action(char* out, int cap) {
+    const int n = static_cast<int>(
+        std::min<size_t>(g_nextAction.size(), static_cast<size_t>(cap)));
+    std::memcpy(out, g_nextAction.data(), n);
+    return n;
+}
+}
+
+static int failures = 0;
+#define CHECK(cond, msg)                                       \
+    do {                                                       \
+        if (!(cond)) {                                         \
+            std::cout << "FAIL: " << msg << "\n";              \
+            ++failures;                                        \
+        } else {                                               \
+            std::cout << "ok: " << msg << "\n";                \
+        }                                                      \
+    } while (0)
+
+// 2p3p4p 3p4p5p 6p7p8p 2s3s4s + 5s pair/tanki (tanyao shape).
+static std::vector<PhysTile> tenpaiHand13() {
+    return {{10, false}, {11, false}, {12, false},  // 2p 3p 4p
+            {11, false}, {12, false}, {13, false},  // 3p 4p 5p
+            {14, false}, {15, false}, {16, false},  // 6p 7p 8p
+            {19, false}, {20, false}, {21, false},  // 2s 3s 4s
+            {22, false}};                           // 5s
+}
+
+static View baseView() {
+    View v;
+    v.self = 0;
+    v.dealer = 0;
+    v.roundWind = 27;
+    v.scores = {35000, 35000, 35000};
+    v.doraIndicators = {0}; // 1m indicator
+    v.drawable = 40;
+    return v;
+}
+
+int main() {
+    HumanPlayer human;
+
+    // ---- scenario 1: draw the winning 5s ----
+    {
+        View v = baseView();
+        v.hand = tenpaiHand13();
+        v.hand.push_back({22, false}); // drew 5s
+        v.hasDrawn = true;
+        v.drawn = {22, false};
+        v.liveDraws = 5;
+        v.ownDraws = 5;
+
+        g_nextAction = R"({"action":"riichi","pai":"5s"})";
+        const int before = g_requestCount;
+        Action a = human.onDraw(v);
+        CHECK(g_requestCount == before + 1, "draw decision asked once");
+        json req = json::parse(g_lastRequest);
+        CHECK(req["options"]["tsumo"] == true, "tsumo offered");
+        bool riichiOffered = false;
+        for (const auto& d : req["options"]["discards"])
+            if (d["pai"] == "5s" && d["riichi"] == true) riichiOffered = true;
+        CHECK(riichiOffered, "riichi discard 5s offered");
+        CHECK(a.type == ActType::Riichi && a.tileType == 22,
+              "riichi answer maps to Riichi action");
+
+        g_nextAction = R"({"action":"tsumo"})";
+        Action b = human.onDraw(v);
+        CHECK(b.type == ActType::Tsumo, "tsumo answer maps to Tsumo action");
+    }
+
+    // ---- scenario 2: ron on the winning tile ----
+    {
+        View v = baseView();
+        v.hand = tenpaiHand13();
+        v.liveDraws = 5;
+        v.ownDraws = 5;
+        g_nextAction = R"({"action":"ron"})";
+        const int before = g_requestCount;
+        Action a = human.onDiscard(v, 1, {22, false}, false);
+        CHECK(g_requestCount == before + 1, "ron decision asked once");
+        json req = json::parse(g_lastRequest);
+        CHECK(req["options"]["ron"] == true, "ron offered");
+        CHECK(a.type == ActType::Ron, "ron answer maps to Ron action");
+    }
+
+    // ---- scenario 3: useless tile -> silent auto-pass ----
+    {
+        View v = baseView();
+        v.hand = tenpaiHand13();
+        const int before = g_requestCount;
+        Action a = human.onDiscard(v, 1, {0, false}, false); // 1m
+        CHECK(g_requestCount == before, "no request posted for auto-pass");
+        CHECK(a.type == ActType::Pass, "auto-pass returns Pass");
+    }
+
+    std::cout << (failures ? "OPTIONS TEST FAILED\n" : "OPTIONS TEST PASSED\n");
+    return failures ? 1 : 0;
+}

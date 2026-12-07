@@ -1,0 +1,7 @@
+# ビルド生成物（WASM バイナリは GitHub に直接置かず、デプロイ時に
+# web/game.wasm.b64 から復元する。ローカルでは build_wasm.sh で生成）
+web/game.wasm
+test/game-node.js
+test/game-node.wasm
+test/*.log
+test/test-hanchan-log.jsonl

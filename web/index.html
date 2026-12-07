@@ -1,0 +1,781 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sanmaAI 対戦</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #10151c; color: #e8ecf1;
+    font-family: "Hiragino Sans", "Noto Sans JP", sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+    min-height: 100vh; padding: 8px; gap: 8px;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  header {
+    width: min(96vmin, 720px); display: flex; align-items: center;
+    gap: 8px; flex-wrap: wrap;
+  }
+  header h1 { font-size: 17px; font-weight: 600; margin-right: auto; }
+  button {
+    background: #2b6cb0; color: #fff; border: 0; border-radius: 8px;
+    padding: 9px 14px; font-size: 15px; cursor: pointer;
+  }
+  button:disabled { background: #4a5568; cursor: default; }
+  button.sub { background: #2d3748; }
+  #status { width: min(96vmin, 720px); font-size: 14px; color: #a0aec0; min-height: 20px; }
+  #status.mine { color: #fbd38d; font-weight: 600; }
+
+  /* ---------- table ---------- */
+  .table {
+    position: relative; width: min(96vmin, 720px); aspect-ratio: 1;
+    background: radial-gradient(circle at 50% 45%, #2e8b57 0%, #1f7a44 55%, #14532d 100%);
+    border-radius: 18px; container-type: size; overflow: hidden;
+    box-shadow: 0 8px 30px rgba(0,0,0,.5);
+  }
+  .tile {
+    background: #fdfdf8; border: 1px solid #8a8a7a; border-radius: 12%;
+    display: flex; align-items: center; justify-content: center;
+    flex: none; overflow: hidden;
+  }
+  .tile img { width: 80%; height: 80%; pointer-events: none; }
+  .tile.back { background: #b3541e; }
+  .sz-hand { width: 4.275cqw; height: 5.7cqw; }
+  .sz-pond { width: 3.55cqw; height: 4.733cqw; }
+  .sz-meld { width: 3.3cqw; height: 4.4cqw; }
+  .sz-dora { width: 3.3cqw; height: 4.4cqw; }
+  .rot-r { transform: rotate(-90deg); }  /* right seat: top faces left  */
+  .rot-l { transform: rotate(90deg); }   /* left seat:  top faces right */
+  .rot-side { transform: rotate(90deg); } /* riichi declaration tile (self) */
+
+  /* center panel */
+  .center {
+    position: absolute; left: 50%; top: 44%; width: 31cqw; height: 25cqw;
+    transform: translate(-50%, -50%);
+    background: #111; border-radius: 2cqw; color: #e8ecf1;
+  }
+  .center .round {
+    position: absolute; left: 50%; top: 34%; transform: translate(-50%, -50%);
+    font-size: 4.6cqw; font-weight: 700; white-space: nowrap; color: #7ee2f0;
+  }
+  .center .remain {
+    position: absolute; left: 50%; top: 62%; transform: translate(-50%, -50%);
+    font-size: 3.4cqw; white-space: nowrap; color: #fbd38d;
+  }
+  .cscore {
+    position: absolute; display: flex; align-items: center; gap: .8cqw;
+    background: #1d2733; border: 1px solid #3a4a5a; border-radius: 1cqw;
+    padding: .5cqw 1.2cqw; font-size: 3.2cqw; white-space: nowrap;
+  }
+  .cscore .wind { font-weight: 700; }
+  .cscore.dealer { background: #6b5510; border-color: #d4af37; }
+  .cscore .stickicon { width: 3.12cqw; height: .63cqw; }
+  .cscore.bottom { left: 50%; bottom: -2.2cqw; transform: translateX(-50%); }
+  .cscore.right { right: -2.2cqw; top: 50%; transform: translateY(-50%) rotate(-90deg); }
+  .cscore.left { left: -2.2cqw; top: 50%; transform: translateY(-50%) rotate(90deg); }
+
+  /* point sticks */
+  .stick {
+    display: inline-block; width: 3.24cqw; height: .66cqw; border-radius: .33cqw;
+    background: #f7f7f2; vertical-align: middle;
+  }
+  .stick.s1000 {
+    background-image: radial-gradient(circle, #d21f3c .3cqw, transparent .36cqw);
+    background-position: center; background-repeat: no-repeat;
+  }
+  .stick.s100 {
+    background-image: radial-gradient(circle, #222 .22cqw, transparent .28cqw);
+    background-size: .66cqw .66cqw; background-position: center;
+  }
+
+  /* dora / kyotaku panel */
+  .dora-panel {
+    position: absolute; left: 50%; top: 2.2cqw; transform: translateX(-50%);
+    background: rgba(10, 20, 16, .82); border: 1px solid #3a5a48;
+    border-radius: 1.4cqw; padding: 1cqw 1.6cqw;
+    display: flex; flex-direction: column; align-items: center; gap: .8cqw;
+  }
+  .dora-panel .tiles { display: flex; gap: .5cqw; }
+  .dora-panel .counts { display: flex; gap: 2.4cqw; font-size: 3cqw; align-items: center; }
+  .dora-panel .counts span { display: flex; gap: .7cqw; align-items: center; }
+
+  /* ponds */
+  .pond { position: absolute; display: grid; }
+  .pond .cell { display: flex; align-items: center; justify-content: center; }
+  .pond.self {
+    left: 50%; top: 59.5cqw; transform: translateX(-50%);
+    grid-template-columns: repeat(6, 3.55cqw); grid-template-rows: repeat(5, 4.733cqw);
+    gap: .35cqw;
+  }
+  .pond.right {
+    left: 65.6cqw; top: 24cqw;
+    grid-template-columns: repeat(6, 4.733cqw); grid-template-rows: repeat(6, 3.55cqw);
+    gap: .3cqw;
+  }
+  .pond.left {
+    left: 5.6cqw; top: 24cqw;
+    grid-template-columns: repeat(6, 4.733cqw); grid-template-rows: repeat(6, 3.55cqw);
+    gap: .3cqw;
+  }
+  .pond .tile.tsumogiri img { filter: grayscale(.9) brightness(.82); }
+  .pond .tile.tsumogiri { background: #c9c9c2; }
+  .pond .tile.latest { outline: .45cqw solid #e53e3e; outline-offset: -.2cqw; }
+
+  /* hands */
+  .hand { position: absolute; display: flex; align-items: flex-end; }
+  .hand.self {
+    left: 50%; bottom: 1.6cqw; transform: translateX(-50%);
+    flex-direction: row; gap: .28cqw;
+  }
+  .hand.self .drawn { margin-left: 1.6cqw; }
+  .hand .tile.clickable { cursor: pointer; box-shadow: 0 0 0 .45cqw #fbd38d; }
+  .hand .tile.clickable:hover { transform: translateY(-1cqw); }
+  .hand .tile.dim { opacity: .45; }
+  .hand.right {
+    right: 1.2cqw; top: 50%; transform: translateY(-50%);
+    flex-direction: column-reverse; gap: .28cqw; align-items: center;
+  }
+  .hand.left {
+    left: 1.2cqw; top: 50%; transform: translateY(-50%);
+    flex-direction: column; gap: .28cqw; align-items: center;
+  }
+  .sidewrap { width: 5.7cqw; height: 4.275cqw; position: relative; flex: none; }
+  .sidewrap .tile { position: absolute; left: 50%; top: 50%; margin: -2.85cqw 0 0 -2.1375cqw; }
+
+  /* melds + nukidora */
+  .melds { position: absolute; display: flex; gap: 1.6cqw; }
+  .melds.self { right: 1.6cqw; bottom: 8.6cqw; flex-direction: row; }
+  .melds.right { right: 8.2cqw; top: 6cqw; }
+  .melds.left { left: 8.2cqw; top: 6cqw; }
+  .meld { display: flex; gap: .18cqw; align-items: flex-end; position: relative; }
+  .meld .called-wrap { position: relative; }
+  .meld .added {
+    position: absolute; left: 0; top: 0; transform: translateY(-92%) rotate(90deg);
+  }
+  .nuki { display: flex; gap: .18cqw; }
+  .melds .grp { display: flex; flex-direction: column; gap: 1.2cqw; align-items: flex-end; }
+
+  /* banner + final */
+  .banner {
+    position: absolute; left: 50%; top: 44%; transform: translate(-50%, -50%);
+    background: rgba(0,0,0,.78); color: #fff; border-radius: 2cqw;
+    padding: 2.4cqw 4cqw; font-size: 4.4cqw; font-weight: 700;
+    display: none; z-index: 30; text-align: center; white-space: pre-line;
+  }
+  .final {
+    position: absolute; inset: 0; background: rgba(5,10,8,.86); z-index: 40;
+    display: none; flex-direction: column; align-items: center; justify-content: center;
+    gap: 2.4cqw; font-size: 4cqw;
+  }
+  .final h2 { font-size: 5.4cqw; }
+  .final table { border-collapse: collapse; }
+  .final td, .final th { padding: .8cqw 2.4cqw; text-align: right; }
+  .final .me { color: #fbd38d; font-weight: 700; }
+
+  /* action bar */
+  #actions {
+    width: min(96vmin, 720px); display: flex; gap: 8px; flex-wrap: wrap;
+    min-height: 44px; align-items: center;
+  }
+  #actions button { font-size: 16px; padding: 10px 16px; }
+  #actions button.warn { background: #c53030; }
+  #actions button.armed { background: #b7791f; outline: 2px solid #fbd38d; }
+  #actions .note { color: #a0aec0; font-size: 13px; }
+  .err { color: #fc8181; font-size: 13px; width: min(96vmin, 720px); }
+</style>
+</head>
+<body>
+<header>
+  <h1>sanmaAI 対戦</h1>
+  <button id="startBtn">対局開始</button>
+  <button id="logBtn" class="sub" disabled>牌譜を保存</button>
+</header>
+<div id="status">読み込み中…</div>
+<div class="table" id="table">
+  <div class="dora-panel" id="doraPanel"></div>
+  <div class="pond self" id="pond0"></div>
+  <div class="pond right" id="pondR"></div>
+  <div class="pond left" id="pondL"></div>
+  <div class="center" id="center"></div>
+  <div class="melds self" id="melds0"></div>
+  <div class="melds right" id="meldsR"></div>
+  <div class="melds left" id="meldsL"></div>
+  <div class="hand left" id="handL"></div>
+  <div class="hand right" id="handR"></div>
+  <div class="hand self" id="hand0"></div>
+  <div class="banner" id="banner"></div>
+  <div class="final" id="final"></div>
+</div>
+<div id="actions"></div>
+<div class="err" id="err"></div>
+
+<script>
+'use strict';
+/* ================= tile helpers ================= */
+const SUIT_FILE = { m: 'Man', p: 'Pin', s: 'Sou' };
+const HONOR_FILE = { E: 'Ton', S: 'Nan', W: 'Shaa', N: 'Pei', P: 'Haku', F: 'Hatsu', C: 'Chun' };
+function tileFile(name) {
+  if (name === '?') return 'Blank.svg';
+  const red = name.endsWith('r');
+  const base = red ? name.slice(0, -1) : name;
+  if (HONOR_FILE[base]) return HONOR_FILE[base] + '.svg';
+  const f = SUIT_FILE[base[1]] + base[0];
+  return f + (red ? '-Dora' : '') + '.svg';
+}
+function tileType(name) { // sort key type index 0..33
+  const base = name.endsWith('r') ? name.slice(0, -1) : name;
+  if (HONOR_FILE[base]) return 27 + 'ESWNPFC'.indexOf(base);
+  return 'mps'.indexOf(base[1]) * 9 + (base.charCodeAt(0) - 49);
+}
+function sortHand(arr) {
+  return arr.slice().sort((a, b) => {
+    const d = tileType(a) - tileType(b);
+    if (d) return d;
+    return (a.endsWith('r') ? 0 : 1) - (b.endsWith('r') ? 0 : 1); // red first
+  });
+}
+function tileEl(name, sizeCls, extraCls) {
+  const d = document.createElement('div');
+  d.className = 'tile ' + sizeCls + (extraCls ? ' ' + extraCls : '');
+  if (name === '?') d.classList.add('back');
+  const img = document.createElement('img');
+  img.src = 'tiles/' + tileFile(name);
+  img.alt = name;
+  d.appendChild(img);
+  return d;
+}
+/* side-seat wrapper: tile rotated so its top faces the table centre */
+function sideTileEl(name, sizeCls, seat) {
+  const w = document.createElement('div');
+  w.className = 'sidewrap';
+  const t = tileEl(name, sizeCls, seat === 'R' ? 'rot-r' : 'rot-l');
+  w.appendChild(t);
+  return w;
+}
+
+/* ================= game state (from mjai events) ================= */
+let S = null;
+function freshKyoku() {
+  return {
+    scores: [35000, 35000, 35000], honba: 0, kyotaku: 0, dealer: 0,
+    bakaze: 'E', kyoku: 1, dora: [], remaining: 55,
+    myHand: [], myDrawn: null, counts: [13, 13, 13],
+    melds: [[], [], []], rivers: [[], [], []], nuki: [0, 0, 0],
+    riichi: [false, false, false], pendingReach: -1, lastRiver: null,
+  };
+}
+function seatName(p) {
+  if (!S) return 'P' + p;
+  return p === S.me ? 'あなた' : 'AI ' + p;
+}
+function windOf(p) {
+  return 'ESW'[(p - S.dealer + 3) % 3];
+}
+function relSeat(p) { // 'self' | 'R' | 'L' relative to me
+  if (p === S.me) return 'self';
+  if (p === (S.me + 1) % 3) return 'R';
+  return 'L';
+}
+
+function removeFromMyTiles(names) {
+  // pool = hand + drawn; remove the given tile names (one copy each)
+  const pool = S.myHand.slice();
+  if (S.myDrawn) pool.push(S.myDrawn);
+  for (const n of names) {
+    const i = pool.indexOf(n);
+    if (i >= 0) pool.splice(i, 1);
+  }
+  S.myDrawn = null;
+  S.myHand = pool;
+}
+
+function onEvent(e) {
+  if (!S) return;
+  switch (e.type) {
+    case 'start_kyoku': {
+      const keep = { me: S.me };
+      Object.assign(S, freshKyoku(), keep);
+      S.scores = e.scores.slice();
+      S.honba = e.honba; S.kyotaku = e.kyotaku; S.dealer = e.oya;
+      S.bakaze = e.bakaze; S.kyoku = e.kyoku;
+      S.dora = [e.dora_marker];
+      S.myHand = sortHand(e.tehai[S.me].slice());
+      S.counts = [13, 13, 13];
+      hideBanner(); hideFinal();
+      setStatus('対局中…');
+      break;
+    }
+    case 'tsumo':
+      S.remaining--;
+      if (e.actor === S.me) S.myDrawn = e.pai;
+      else S.counts[e.actor]++;
+      break;
+    case 'reach':
+      S.pendingReach = e.actor;
+      S.scores[e.actor] -= 1000;
+      S.kyotaku++;
+      break;
+    case 'dahai': {
+      const isDecl = S.pendingReach === e.actor;
+      if (isDecl) { S.riichi[e.actor] = true; S.pendingReach = -1; }
+      S.rivers[e.actor].push({ pai: e.pai, tsumogiri: !!e.tsumogiri, riichi: isDecl });
+      S.lastRiver = { seat: e.actor, idx: S.rivers[e.actor].length - 1 };
+      if (e.actor === S.me) {
+        if (e.tsumogiri) S.myDrawn = null;
+        else {
+          removeFromMyTiles([e.pai]);
+          // removeFromMyTiles merged the drawn tile into the hand
+        }
+      } else S.counts[e.actor]--;
+      break;
+    }
+    case 'pon':
+    case 'daiminkan': {
+      S.melds[e.actor].push({
+        kind: e.type, from: e.target, called: e.pai,
+        tiles: [e.pai].concat(e.consumed),
+      });
+      S.rivers[e.target].pop();
+      if (S.lastRiver && S.lastRiver.seat === e.target)
+        S.lastRiver.idx = S.rivers[e.target].length - 1;
+      if (e.actor === S.me) removeFromMyTiles(e.consumed);
+      else S.counts[e.actor] -= e.consumed.length;
+      break;
+    }
+    case 'ankan':
+      S.melds[e.actor].push({ kind: 'ankan', from: -1, called: null, tiles: e.consumed.slice() });
+      if (e.actor === S.me) removeFromMyTiles(e.consumed);
+      else S.counts[e.actor] -= 4;
+      break;
+    case 'kakan': {
+      const t = tileType(e.pai);
+      const m = S.melds[e.actor].find((x) => x.kind === 'pon' && tileType(x.called) === t);
+      if (m) { m.kind = 'kakan'; m.tiles = e.consumed.slice(); }
+      if (e.actor === S.me) {
+        // remove the added tile (one copy of the type) from hand/drawn
+        const pool = S.myHand.slice();
+        if (S.myDrawn) pool.push(S.myDrawn);
+        const i = pool.findIndex((n) => tileType(n) === t);
+        if (i >= 0) pool.splice(i, 1);
+        S.myDrawn = null; S.myHand = pool;
+      } else S.counts[e.actor]--;
+      break;
+    }
+    case 'nukidora':
+      S.nuki[e.actor]++;
+      if (e.actor === S.me) removeFromMyTiles(['N']);
+      else S.counts[e.actor]--;
+      break;
+    case 'dora':
+      S.dora.push(e.pai);
+      break;
+    case 'hora': {
+      const gain = e.deltas ? e.deltas[e.actor] : 0;
+      showBanner((e.actor === e.target ? 'ツモ！' : 'ロン！') + '\n' +
+        seatName(e.actor) + ' ' + (gain >= 0 ? '+' : '') + gain);
+      if (e.scores) S.scores = e.scores.slice();
+      break;
+    }
+    case 'hora_scores':
+      S.scores = e.scores.slice();
+      break;
+    case 'ryukyoku': {
+      let msg = '流局';
+      if (e.reason === 'nagashi mangan') msg = '流し満貫\n' + seatName(e.nagashi);
+      else if (e.reason === 'kyushu kyuhai') msg = '九種九牌';
+      else if (e.reason === 'suukaikan') msg = '四槓散了';
+      else {
+        const tp = [0, 1, 2].filter((p) => e.tenpai && e.tenpai[p]).map(seatName);
+        msg = '流局\n聴牌: ' + (tp.length ? tp.join('、') : 'なし');
+      }
+      showBanner(msg);
+      if (e.scores) S.scores = e.scores.slice();
+      break;
+    }
+    case 'end_game':
+      S.scores = e.scores.slice();
+      S.over = true;
+      showFinal();
+      break;
+    case 'fulllog':
+      S.fullLog = e.log;
+      document.getElementById('logBtn').disabled = false;
+      break;
+    case 'result':
+      S.result = e;
+      if (S.over) showFinal();
+      break;
+    case 'violation':
+      console.warn('engine violation:', e.message);
+      break;
+  }
+  render();
+}
+
+/* ================= rendering ================= */
+const $ = (id) => document.getElementById(id);
+function setStatus(t, mine) {
+  const el = $('status');
+  el.textContent = t;
+  el.className = mine ? 'mine' : '';
+  el.id = 'status';
+}
+function showBanner(t) { const b = $('banner'); b.textContent = t; b.style.display = 'block'; }
+function hideBanner() { $('banner').style.display = 'none'; }
+function hideFinal() { $('final').style.display = 'none'; }
+
+function render() {
+  if (!S) return;
+  renderCenter(); renderDora(); renderPonds(); renderHands(); renderMelds();
+}
+
+function renderCenter() {
+  const c = $('center');
+  c.innerHTML = '';
+  const round = document.createElement('div');
+  round.className = 'round';
+  const wname = { E: '東', S: '南', W: '西' }[S.bakaze];
+  round.textContent = wname + S.kyoku + '局' + (S.honba ? ' ' + S.honba + '本場' : '');
+  c.appendChild(round);
+  const rem = document.createElement('div');
+  rem.className = 'remain';
+  rem.textContent = '残り ' + S.remaining;
+  c.appendChild(rem);
+  for (const p of [0, 1, 2]) {
+    const rel = relSeat(p);
+    const chip = document.createElement('div');
+    chip.className = 'cscore ' + (rel === 'self' ? 'bottom' : rel === 'R' ? 'right' : 'left');
+    if (p === S.dealer) chip.classList.add('dealer');
+    const w = document.createElement('span');
+    w.className = 'wind';
+    w.textContent = { E: '東', S: '南', W: '西' }[windOf(p)];
+    chip.appendChild(w);
+    const sc = document.createElement('span');
+    sc.textContent = S.scores[p];
+    chip.appendChild(sc);
+    if (S.riichi[p]) {
+      const st = document.createElement('span');
+      st.className = 'stick s1000 stickicon';
+      chip.appendChild(st);
+    }
+    c.appendChild(chip);
+  }
+}
+
+function renderDora() {
+  const p = $('doraPanel');
+  p.innerHTML = '';
+  const row = document.createElement('div');
+  row.className = 'tiles';
+  for (let i = 0; i < 5; i++)
+    row.appendChild(tileEl(i < S.dora.length ? S.dora[i] : '?', 'sz-dora'));
+  p.appendChild(row);
+  const counts = document.createElement('div');
+  counts.className = 'counts';
+  counts.innerHTML = '<span><i class="stick s1000"></i>× ' + S.kyotaku +
+    '</span><span><i class="stick s100"></i>× ' + S.honba + '</span>';
+  p.appendChild(counts);
+}
+
+function renderPonds() {
+  const targets = { self: $('pond0'), R: $('pondR'), L: $('pondL') };
+  for (const k in targets) targets[k].innerHTML = '';
+  for (const p of [0, 1, 2]) {
+    const rel = relSeat(p);
+    const pond = targets[rel];
+    S.rivers[p].forEach((r, ix) => {
+      const dan = Math.floor(ix / 6), pos = ix % 6;
+      const cell = document.createElement('div');
+      cell.className = 'cell';
+      let cls = '';
+      if (r.tsumogiri) cls += ' tsumogiri';
+      if (S.lastRiver && S.lastRiver.seat === p && S.lastRiver.idx === ix) cls += ' latest';
+      if (rel === 'self') {
+        cell.style.gridRow = dan + 1;
+        cell.style.gridColumn = pos + 1;
+        if (r.riichi) cls += ' rot-side';
+        cell.appendChild(tileEl(r.pai, 'sz-pond', cls));
+      } else if (rel === 'R') {
+        cell.style.gridRow = 6 - pos;
+        cell.style.gridColumn = dan + 1;
+        const t = tileEl(r.pai, 'sz-pond', cls + ' rot-r');
+        if (r.riichi) t.style.transform = 'rotate(0deg)';
+        cell.appendChild(t);
+      } else {
+        cell.style.gridRow = pos + 1;
+        cell.style.gridColumn = 6 - dan;
+        const t = tileEl(r.pai, 'sz-pond', cls + ' rot-l');
+        if (r.riichi) t.style.transform = 'rotate(0deg)';
+        cell.appendChild(t);
+      }
+      pond.appendChild(cell);
+    });
+  }
+}
+
+function renderHands() {
+  const mine = $('hand0'), hr = $('handR'), hl = $('handL');
+  mine.innerHTML = ''; hr.innerHTML = ''; hl.innerHTML = '';
+  // mine
+  const clickable = currentReq && currentReq.kind === 'draw' ? currentReq.options : null;
+  const discardable = clickable
+    ? new Set(clickable.discards.map((d) => d.pai)) : new Set();
+  const sorted = sortHand(S.myHand);
+  for (const name of sorted) {
+    const t = tileEl(name, 'sz-hand');
+    if (clickable) {
+      if (discardable.has(name)) {
+        t.classList.add('clickable');
+        t.addEventListener('click', () => onTileClick(name));
+      } else t.classList.add('dim');
+    }
+    mine.appendChild(t);
+  }
+  if (S.myDrawn) {
+    const t = tileEl(S.myDrawn, 'sz-hand', 'drawn');
+    if (clickable) {
+      if (discardable.has(S.myDrawn)) {
+        t.classList.add('clickable');
+        t.addEventListener('click', () => onTileClick(S.myDrawn));
+      } else t.classList.add('dim');
+    }
+    mine.appendChild(t);
+  }
+  // opponents (face-down backs, count only)
+  for (const p of [0, 1, 2]) {
+    if (p === S.me) continue;
+    const rel = relSeat(p);
+    const box = rel === 'R' ? hr : hl;
+    for (let i = 0; i < S.counts[p]; i++)
+      box.appendChild(sideTileEl('?', 'sz-hand', rel));
+  }
+}
+
+function meldGroupEl(m, rel) {
+  // tiles in the owner's local frame (owner's left -> right)
+  const g = document.createElement('div');
+  g.className = 'meld';
+  const fromKamicha = m.from >= 0 && m.from === (arguments[2] + 2) % 3;
+  const items = []; // {name, called, added, back}
+  if (m.kind === 'ankan') {
+    items.push({ back: true }, { name: m.tiles[1] }, { name: m.tiles[2] }, { back: true });
+  } else {
+    // pon/daiminkan: tiles = [called, ...consumed]; kakan: the pon's
+    // 3 tiles plus the added tile appended at the end.
+    const base = m.kind === 'kakan' ? m.tiles.slice(0, 3) : m.tiles;
+    const others = base.slice(1);
+    const calledItem = { name: m.called, called: true, fromKamicha };
+    if (m.kind === 'kakan') calledItem.added = m.tiles[3] || m.called;
+    const plain = others.map((n) => ({ name: n }));
+    const seq = fromKamicha ? [calledItem].concat(plain) : plain.concat([calledItem]);
+    items.push(...seq);
+  }
+  for (const it of items) {
+    if (it.called) {
+      const wrap = document.createElement('div');
+      wrap.className = 'called-wrap';
+      const t = tileEl(it.name, 'sz-meld');
+      t.style.transform = it.fromKamicha ? 'rotate(-90deg)' : 'rotate(90deg)';
+      wrap.appendChild(t);
+      if (it.added) {
+        const a = tileEl(it.added, 'sz-meld', 'added');
+        wrap.appendChild(a);
+      }
+      g.appendChild(wrap);
+    } else if (it.back) {
+      g.appendChild(tileEl('?', 'sz-meld'));
+    } else {
+      g.appendChild(tileEl(it.name, 'sz-meld'));
+    }
+  }
+  return g;
+}
+
+function renderMelds() {
+  const targets = { self: $('melds0'), R: $('meldsR'), L: $('meldsL') };
+  for (const k in targets) targets[k].innerHTML = '';
+  for (const p of [0, 1, 2]) {
+    const rel = relSeat(p);
+    const box = targets[rel];
+    const grp = document.createElement('div');
+    grp.className = 'grp';
+    for (const m of S.melds[p]) {
+      const el = meldGroupEl(m, rel, p);
+      if (rel === 'R') el.style.transform = 'rotate(-90deg)';
+      if (rel === 'L') el.style.transform = 'rotate(90deg)';
+      grp.appendChild(el);
+    }
+    if (S.nuki[p] > 0) {
+      const n = document.createElement('div');
+      n.className = 'nuki';
+      for (let i = 0; i < S.nuki[p]; i++) {
+        const t = tileEl('N', 'sz-meld');
+        if (rel === 'R') t.classList.add('rot-r');
+        if (rel === 'L') t.classList.add('rot-l');
+        n.appendChild(t);
+      }
+      grp.appendChild(n);
+    }
+    box.appendChild(grp);
+  }
+}
+
+function showFinal() {
+  const f = $('final');
+  const order = [0, 1, 2].slice().sort((a, b) =>
+    S.scores[b] - S.scores[a] || a - b);
+  const base = { 1: 175, 2: 0, 3: -205 };
+  let html = '<h2>終局</h2><table><tr><th>順位</th><th></th><th>点数</th><th>段位pt</th></tr>';
+  order.forEach((p, i) => {
+    const pt = base[i + 1] + (S.scores[p] - 35000) / 1000;
+    html += '<tr' + (p === S.me ? ' class="me"' : '') + '><td>' + (i + 1) +
+      '位</td><td>' + seatName(p) + '（P' + p + '）</td><td>' + S.scores[p] +
+      '</td><td>' + (pt >= 0 ? '+' : '') + pt.toFixed(1) + '</td></tr>';
+  });
+  html += '</table>';
+  if (S.result)
+    html += '<div style="font-size:3cqw;color:#a0aec0">違反 ' + S.result.violations +
+      ' / 代替処理 ' + S.result.fallbacks + '</div>';
+  f.innerHTML = html;
+  f.style.display = 'flex';
+  $('startBtn').disabled = false;
+  $('startBtn').textContent = 'もう一局';
+  setStatus('終局しました');
+}
+
+/* ================= worker / actions ================= */
+let worker = null, sab = null, sabI32 = null, sabU8 = null;
+let currentReq = null, riichiArmed = false;
+
+function sendAction(obj) {
+  if (!sab) return;
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  sabU8.set(bytes, 8);
+  Atomics.store(sabI32, 1, bytes.length);
+  Atomics.store(sabI32, 0, 1);
+  Atomics.notify(sabI32, 0);
+  currentReq = null;
+  riichiArmed = false;
+  $('actions').innerHTML = '';
+  setStatus('相手の番です');
+  render();
+}
+
+function onTileClick(name) {
+  if (!currentReq || currentReq.kind !== 'draw') return;
+  const opt = currentReq.options.discards.find((d) => d.pai === name);
+  if (!opt) return;
+  if (riichiArmed && opt.riichi) sendAction({ action: 'riichi', pai: name });
+  else if (!riichiArmed) sendAction({ action: 'discard', pai: name });
+}
+
+function mkBtn(label, fn, cls) {
+  const b = document.createElement('button');
+  b.textContent = label;
+  if (cls) b.className = cls;
+  b.addEventListener('click', fn);
+  return b;
+}
+
+function onRequest(req) {
+  currentReq = req;
+  riichiArmed = false;
+  const bar = $('actions');
+  bar.innerHTML = '';
+  const o = req.options || {};
+  if (req.kind === 'draw') {
+    setStatus('あなたの番です', true);
+    if (o.tsumo) bar.appendChild(mkBtn('ツモ', () => sendAction({ action: 'tsumo' }), 'warn'));
+    const reachTiles = (o.discards || []).filter((d) => d.riichi);
+    if (reachTiles.length) {
+      const rb = mkBtn('立直', () => {
+        riichiArmed = !riichiArmed;
+        rb.classList.toggle('armed', riichiArmed);
+      });
+      bar.appendChild(rb);
+    }
+    if (o.nuki) bar.appendChild(mkBtn('北抜き', () => sendAction({ action: 'nuki' })));
+    for (const t of o.ankan || [])
+      bar.appendChild(mkBtn('暗槓 ' + t, () => sendAction({ action: 'ankan', pai: t })));
+    for (const t of o.kakan || [])
+      bar.appendChild(mkBtn('加槓 ' + t, () => sendAction({ action: 'kakan', pai: t })));
+    if (o.kyushu) bar.appendChild(mkBtn('九種九牌', () => sendAction({ action: 'kyushu' })));
+    const note = document.createElement('span');
+    note.className = 'note';
+    note.textContent = '切る牌をタップ' + (reachTiles.length ? '（立直はボタン→牌）' : '');
+    bar.appendChild(note);
+  } else {
+    const ctx = req.context || {};
+    const who = ctx.discarder !== undefined ? seatName(ctx.discarder)
+      : ctx.actor !== undefined ? seatName(ctx.actor) : '';
+    setStatus(who + 'の ' + (ctx.pai || '') + ' への応答', true);
+    if (o.ron) bar.appendChild(mkBtn('ロン', () => sendAction({ action: 'ron' }), 'warn'));
+    if (o.pon) bar.appendChild(mkBtn('ポン', () => sendAction({ action: 'pon' })));
+    if (o.daiminkan) bar.appendChild(mkBtn('大明槓', () => sendAction({ action: 'daiminkan' })));
+    if (o.pass) bar.appendChild(mkBtn('パス', () => sendAction({ action: 'pass' }), 'sub'));
+  }
+  render();
+}
+
+function init() {
+  if (!window.crossOriginIsolated || typeof SharedArrayBuffer === 'undefined') {
+    $('err').textContent =
+      'このページは SharedArrayBuffer が必要なため、COOP/COEP ヘッダ付きで配信されている必要があります（crossOriginIsolated=false）。serve.py 経由で開いてください。';
+    setStatus('配信ヘッダが不足しています');
+    return;
+  }
+  worker = new Worker('game-worker.js');
+  worker.onmessage = (ev) => {
+    const m = ev.data || {};
+    if (m.type === 'ready') {
+      sab = m.sab;
+      sabI32 = new Int32Array(sab);
+      sabU8 = new Uint8Array(sab);
+      setStatus('準備完了。「対局開始」を押してください');
+      $('startBtn').disabled = false;
+    } else if (m.type === 'event') {
+      let e = null;
+      try { e = JSON.parse(m.data); } catch (_) { return; }
+      if (e.type === 'start_game') { /* state created at start click */ }
+      else onEvent(e);
+    } else if (m.type === 'request') {
+      try { onRequest(JSON.parse(m.data)); } catch (_) { /* ignore */ }
+    }
+  };
+  worker.onerror = (e) => {
+    $('err').textContent = 'ワーカーでエラーが発生しました: ' + (e.message || e.type);
+  };
+  $('startBtn').disabled = true;
+  $('startBtn').addEventListener('click', () => {
+    if (!worker || !sab) return;
+    const seat = Math.floor(Math.random() * 3);
+    const seed = Math.floor(Math.random() * 0x7fffffff);
+    S = freshKyoku();
+    S.me = seat;
+    S.over = false;
+    S.fullLog = null;
+    $('logBtn').disabled = true;
+    $('actions').innerHTML = '';
+    hideFinal(); hideBanner();
+    render();
+    setStatus('対局開始（あなたは P' + seat + '）');
+    $('startBtn').disabled = true;
+    worker.postMessage({ type: 'start', seed, seat });
+  });
+  $('logBtn').addEventListener('click', () => {
+    if (!S || !S.fullLog) return;
+    const blob = new Blob([S.fullLog], { type: 'application/jsonl' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'sanma-game.jsonl';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+}
+document.addEventListener('DOMContentLoaded', init);
+</script>
+</body>
+</html>

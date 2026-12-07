@@ -1,0 +1,80 @@
+# sanmaAI 人間用インターフェース
+
+sanmaAI（C++）と人間が対戦できる Web UI。頭脳は JS に移植せず、
+**エンジン＋bot を WebAssembly にコンパイルしてブラウザ内で完結**させる
+（静的ホスティングに置ける。DESIGN.md の方針「C++ 側を正とする」と整合）。
+
+## 構成
+
+```
+wasm/
+  human_player.h/.cpp  sim::Player の人間席実装（追加ファイルのみ）
+  wasm_main.cpp        start_game(seed, seat): 人間 + EV bot(SIM)×2 で半荘
+  bridge.js            Emscripten --js-library（イベント送信 / 行動待ち）
+web/
+  index.html           対戦画面（描画と入力だけ。ルール判定は持たない）
+  game-worker.js       WASM をホストする Web Worker
+  game.js / game.wasm  ビルド生成物
+  tiles/               牌画像（CC0, FluffyStuff）
+  vercel.json          COOP/COEP ヘッダ（SharedArrayBuffer に必須）
+serve.py               ローカル確認用サーバー（同ヘッダ付き）
+build_wasm.sh          ビルド（要 emsdk: ~/workspace/emsdk）
+test/                  Node での自動対局テスト一式
+```
+
+sanma-ai 側の既存コードは一切変更していない（読み取り専用でリンク）。
+
+## 通信方式
+
+- エンジンの mjai JSONL ログを Worker からページへ逐次送信。
+  ただし他家の配牌・ツモ牌は伏せて送る（終局後に完全な牌譜を
+  ダウンロード用に送る）。
+- 人間の判断点では Worker がリクエスト JSON を送り、
+  SharedArrayBuffer 上の応答（Atomics.wait）をブロックして待つ。
+  応答のない打牌（ロン・ポン等が不可能な場合）は自動パスで止まらない。
+- SharedArrayBuffer のため配信には COOP/COEP ヘッダと
+  secure context（https / localhost）が必要。
+
+## ビルドと起動
+
+```
+source ~/workspace/emsdk/emsdk_env.sh
+./build_wasm.sh            # web/game.js, web/game.wasm を生成
+python3 serve.py 8321      # http://localhost:8321/
+```
+
+Vercel 等の静的ホスティングに web/ を置く場合も vercel.json の
+ヘッダ設定でそのまま動く想定。
+
+## デプロイ（Vercel）
+
+GitHub リポジトリ（watage-siro/sanma-interface）のルートに vercel.json が
+あり、Vercel でこのリポジトリを Import すればそのままデプロイできる：
+
+- game.wasm はバイナリのため GitHub には `web/game.wasm.b64`
+  （Base64 テキスト）として置き、Vercel のビルド時に
+  `base64 -d web/game.wasm.b64 > web/game.wasm` で復元する
+  （ルート vercel.json の buildCommand）。wasm を作り直したら
+  `base64 web/game.wasm > web/game.wasm.b64` で b64 も更新すること。
+- Output Directory は web/（ルート vercel.json で指定済み）。
+- COOP/COEP ヘッダもルート vercel.json で全パスに付与する。
+
+## テスト
+
+```
+./build_wasm.sh --node                       # テスト用ビルド
+node test/test_hanchan.cjs 42 0              # 人間席を自動操作で半荘完走
+HANCHAN_WORKER=web-sim-worker.cjs \
+  node test/test_hanchan.cjs 555 2           # Web Worker 版ビルドで同様に
+```
+
+## 対応アクション / 既知の制限
+
+- 対応：打牌、立直、北抜き、ツモ、ロン、ポン、大明槓、暗槓、加槓、
+  槍槓、北ロン、九種九牌。合法手の提示はエンジンの判定をミラー。
+- 制限：**一発のみが役になるツモは提示されない**（View に一発の
+  窓が露出していないため。既存 bot も同じ制限）。嶺上・海底・河底・
+  槍槓が唯一の役になる和了は符計算チェックで提示する。
+- 相手は EV bot（SIM プロファイル）×2。現行 bot は門前専用なので
+  AI 側は鳴かない（フェーズ4の課題。インターフェース側の問題ではない）。
+- 人間の席は開始時にランダム（0〜2）。
