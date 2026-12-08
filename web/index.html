@@ -43,16 +43,16 @@
   }
   .tile img { width: 80%; height: 80%; pointer-events: none; }
   .tile.back { background: #b3541e; }
-  .sz-hand { width: 4.275cqw; height: 5.7cqw; }
-  .sz-pond { width: 3.55cqw; height: 4.733cqw; }
-  .sz-meld { width: 3.3cqw; height: 4.4cqw; }
-  .sz-dora { width: 3.3cqw; height: 4.4cqw; }
+  .sz-hand { width: 6cqw; height: 8cqw; }
+  .sz-pond { width: 3.85cqw; height: 5.13cqw; }
+  .sz-meld { width: 3.85cqw; height: 5.13cqw; }
+  .sz-dora { width: 3.85cqw; height: 5.13cqw; }
   .rot-r { transform: rotate(-90deg); }  /* right seat: top faces left  */
   .rot-l { transform: rotate(90deg); }   /* left seat:  top faces right */
 
   /* center panel */
   .center {
-    position: absolute; left: 50%; top: 46%; width: 30cqw; height: 24cqw;
+    position: absolute; left: 50%; top: 46%; width: 28cqw; height: 22cqw;
     transform: translate(-50%, -50%);
     background: #111; border-radius: 2cqw; color: #e8ecf1;
   }
@@ -72,9 +72,9 @@
   .cscore .wind { font-weight: 700; }
   .cscore.dealer { background: #6b5510; border-color: #d4af37; }
   .cscore .stickicon { width: 3.12cqw; height: .63cqw; }
-  .cscore.bottom { left: 50%; top: calc(100% + 2.5cqw); transform: translate(-50%, -50%); }
-  .cscore.right { left: calc(100% + 2.5cqw); top: 50%; transform: translate(-50%, -50%) rotate(-90deg); }
-  .cscore.left { left: -2.5cqw; top: 50%; transform: translate(-50%, -50%) rotate(90deg); }
+  .cscore.bottom { left: 50%; top: calc(100% + 2.75cqw); transform: translate(-50%, -50%); }
+  .cscore.right { left: calc(100% + 2.75cqw); top: 50%; transform: translate(-50%, -50%) rotate(-90deg); }
+  .cscore.left { left: -2.75cqw; top: 50%; transform: translate(-50%, -50%) rotate(90deg); }
 
   /* point sticks */
   .stick {
@@ -105,19 +105,19 @@
   .pond { position: absolute; display: grid; }
   .pond .cell { display: flex; align-items: center; justify-content: center; }
   .pond.self {
-    left: 50%; top: 63.5cqw; transform: translateX(-50%);
-    grid-template-columns: repeat(6, 3.55cqw); grid-template-rows: repeat(5, 4.733cqw);
+    left: 50%; top: 62.8cqw; transform: translateX(-50%);
+    grid-template-columns: repeat(6, 3.85cqw); grid-template-rows: repeat(5, 5.13cqw);
     gap: .35cqw;
   }
   .pond.right {
-    left: 70.2cqw; top: 35cqw;
-    grid-template-columns: repeat(4, 4.733cqw); grid-template-rows: repeat(6, 3.55cqw);
-    gap: .3cqw;
+    left: 69.75cqw; top: 44.8cqw;
+    grid-template-columns: repeat(4, 5.13cqw); grid-template-rows: repeat(6, 3.85cqw);
+    gap: .25cqw;
   }
   .pond.left {
-    left: 10cqw; top: 35cqw;
-    grid-template-columns: repeat(4, 4.733cqw); grid-template-rows: repeat(6, 3.55cqw);
-    gap: .3cqw;
+    left: 8.98cqw; top: 44.8cqw;
+    grid-template-columns: repeat(4, 5.13cqw); grid-template-rows: repeat(6, 3.85cqw);
+    gap: .25cqw;
   }
   .pond .tile.tsumogiri img { filter: grayscale(.9) brightness(.82); }
   .pond .tile.tsumogiri { background: #c9c9c2; }
@@ -129,7 +129,7 @@
     left: 50%; bottom: 1.6cqw; transform: translateX(-50%);
     flex-direction: row; gap: .28cqw;
   }
-  .hand.self .drawn { margin-left: 1.6cqw; }
+  .hand.self .drawn { margin-left: 2cqw; }
   .hand .tile { touch-action: manipulation; }
   /* No glow / frame highlights on the hand, ever (by request):
      the only feedback is motion -- a hovered tile rises a little
@@ -141,28 +141,32 @@
   .hand .tile.selected { transform: translateY(-1.2cqw); }
   .hand .tile.dim { opacity: .45; }
   .hand.right {
-    right: 1.2cqw; top: 50%; transform: translateY(-50%);
+    right: .6cqw; top: 46%; transform: translateY(-50%);
     flex-direction: column-reverse; gap: .28cqw; align-items: center;
   }
   .hand.left {
-    left: 1.2cqw; top: 50%; transform: translateY(-50%);
+    left: .6cqw; top: 46%; transform: translateY(-50%);
     flex-direction: column; gap: .28cqw; align-items: center;
   }
-  .sidewrap { width: 5.7cqw; height: 4.275cqw; position: relative; flex: none; }
-  .sidewrap .tile { position: absolute; left: 50%; top: 50%; margin: -2.85cqw 0 0 -2.1375cqw; }
+  .sidewrap { width: 8cqw; height: 6cqw; position: relative; flex: none; }
+  .sidewrap .tile { position: absolute; left: 50%; top: 50%; margin: -4cqw 0 0 -3cqw; }
 
   /* melds + nukidora */
   .melds { position: absolute; display: flex; gap: 1.6cqw; }
-  .melds.self { right: 1.6cqw; bottom: 8.6cqw; flex-direction: row; }
-  .melds.right { right: 8.2cqw; top: 6cqw; }
-  .melds.left { left: 8.2cqw; top: 6cqw; }
+  .melds.self { right: 9.5cqw; bottom: 12cqw; flex-direction: row; }
+  .melds.right { right: 10.6cqw; top: 5.8cqw; }
+  .melds.left { left: 10.6cqw; top: 5.8cqw; }
   .meld { display: flex; gap: .18cqw; align-items: flex-end; position: relative; }
   .meld .called-wrap { position: relative; }
   .meld .added {
     position: absolute; left: 0; top: 0; transform: translateY(-92%) rotate(90deg);
   }
   .nuki { display: flex; gap: .18cqw; }
-  .melds .grp { display: flex; flex-direction: column; gap: 1.2cqw; align-items: flex-end; }
+  .melds .grp { display: flex; flex-direction: column; gap: .6cqw; align-items: flex-end; }
+  /* side-seat meld groups are rotated 90deg, so their visual length
+     is the group width, not the layout height: space the stack by
+     that much or consecutive groups would visually overlap */
+  .melds.right .grp, .melds.left .grp { gap: 11.4cqw; }
 
   /* banner + final */
   .banner {
