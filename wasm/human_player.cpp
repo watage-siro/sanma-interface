@@ -277,13 +277,41 @@ Action HumanPlayer::onDraw(const View& v) {
     // (legalDrawAction rejects them there), so they must not be
     // offered. Offering them made the engine replace the answer
     // with a fallback discard (seed 2026, seat 0).
-    const bool canNuki = v.hasDrawn && !inRiichi && hc[kNorth] > 0 &&
-                         v.drawable > 0;
+    //
+    // Under riichi the engine still allows nuki and ankan, but
+    // only when the wait set is preserved exactly (the riichi-kan
+    // rule in legalDrawAction, mirrored here): a nuki must leave
+    // the (hand - drawn) wait set unchanged when one North is
+    // removed (drawing the North itself trivially qualifies), and
+    // a riichi ankan must be made with the tile just drawn
+    // (okurikikan is prohibited) and keep the same waits with the
+    // kan counted as one more fixed meld.
+    const int meldSets = static_cast<int>(v.melds[v.self].size());
+    bool canNuki = v.hasDrawn && hc[kNorth] > 0 && v.drawable > 0;
+    if (canNuki && inRiichi) {
+        Counts before = hc;
+        before[v.drawn.type]--;
+        Counts after = hc;
+        after[kNorth]--;
+        canNuki = shapeWaits(before, meldSets) ==
+                  shapeWaits(after, meldSets);
+    }
     std::vector<int> ankans, kakans;
     if (v.hasDrawn && v.drawable > 0 && totalKans(v) < 4) {
-        if (!inRiichi)
+        if (!inRiichi) {
             for (int t = 0; t < kTileTypes; ++t)
                 if (hc[t] == 4) ankans.push_back(t);
+        } else if (hc[v.drawn.type] == 4) {
+            // Riichi ankan: only with the drawn tile, waits intact.
+            const int t = v.drawn.type;
+            Counts before = hc;
+            before[v.drawn.type]--;
+            Counts after = hc;
+            after[t] -= 4;
+            if (shapeWaits(before, meldSets) ==
+                shapeWaits(after, meldSets + 1))
+                ankans.push_back(t);
+        }
         for (const auto& m : v.melds[v.self])
             if (m.kind == MeldKind::Pon && hc[m.tiles[0].type] > 0)
                 kakans.push_back(m.tiles[0].type);

@@ -131,15 +131,14 @@
   }
   .hand.self .drawn { margin-left: 1.6cqw; }
   .hand .tile { touch-action: manipulation; }
-  .hand .tile.clickable { cursor: pointer; box-shadow: 0 0 0 .45cqw #fbd38d; }
+  /* No glow / frame highlights on the hand, ever (by request):
+     the only feedback is motion -- a hovered tile rises a little
+     and the single-tap selection floats the tile. The ONLY
+     brightness difference on the hand is .dim, applied solely
+     while riichi is armed to tiles that cannot declare. */
+  .hand .tile.clickable { cursor: pointer; }
   .hand .tile.clickable:hover { transform: translateY(-1cqw); }
-  .hand .tile.selected { transform: translateY(-1.2cqw); box-shadow: 0 0 0 .55cqw #f6e05e; }
-  /* While riichi is armed there are no frame highlights at all:
-     tiles that cannot declare stay dimmed (the plain .dim rule),
-     declaring tiles keep their normal look (selection still
-     floats the tile, but without the gold frame). */
-  .hand.self.reach-mode .tile.clickable { box-shadow: none; }
-  .hand.self.reach-mode .tile.selected { box-shadow: none; }
+  .hand .tile.selected { transform: translateY(-1.2cqw); }
   .hand .tile.dim { opacity: .45; }
   .hand.right {
     right: 1.2cqw; top: 50%; transform: translateY(-50%);
@@ -190,6 +189,16 @@
   #actions button { font-size: 16px; padding: 10px 16px; }
   #actions button.warn { background: #c53030; }
   #actions button.armed { background: #b7791f; outline: 2px solid #fbd38d; }
+  /* auto-play setting toggles (always visible, switchable mid-game) */
+  #toggles {
+    width: min(96vmin, 720px); display: flex; gap: 8px; flex-wrap: wrap;
+    align-items: center;
+  }
+  #toggles .cap { color: #a0aec0; font-size: 13px; }
+  #toggles button.tog {
+    background: #2d3748; color: #a0aec0; font-size: 14px; padding: 8px 12px;
+  }
+  #toggles button.tog.on { background: #2b6cb0; color: #fff; font-weight: 700; }
   #actions .note { color: #a0aec0; font-size: 13px; }
   .err { color: #fc8181; font-size: 13px; width: min(96vmin, 720px); }
 </style>
@@ -201,6 +210,7 @@
   <button id="logBtn" class="sub" disabled>牌譜を保存</button>
 </header>
 <div id="status">読み込み中…</div>
+<div id="toggles"><span class="cap">自動設定：</span></div>
 <div class="table" id="table">
   <div class="dora-panel" id="doraPanel"></div>
   <div class="pond self" id="pond0"></div>
@@ -640,7 +650,10 @@ function renderHands() {
         if (selIdx === idx) t.classList.add('selected');
         t.addEventListener('click', () => onTileClick(name, idx));
       } else {
-        t.classList.add('dim');
+        // The ONLY brightness difference on the hand: while riichi
+        // is armed, tiles that cannot declare are dimmed. At all
+        // other times every tile looks exactly the same.
+        if (riichiArmed) t.classList.add('dim');
         // Tapping a non-discardable tile also cancels the selection.
         t.addEventListener('click', clearSelection);
       }
@@ -765,6 +778,94 @@ let worker = null, sab = null, sabI32 = null, sabU8 = null;
 let currentReq = null, riichiArmed = false;
 let selIdx = -1, selTime = 0; // selected hand-tile instance (render index)
 
+/* ================= auto-play settings ================= */
+// Toggleable from the bar above the table at any time; all OFF
+// by default. autoWin: tsumo / ron are taken automatically.
+// noCalls: pon / daiminkan responses are passed automatically
+// (ron is NOT a call -- it follows autoWin). autoNuki: a North
+// is nukied automatically whenever the engine offers it,
+// including during riichi.
+let settings = { autoWin: false, noCalls: false, autoNuki: false };
+
+function paintToggle(b, label, on) {
+  b.textContent = label + '：' + (on ? 'ON' : 'OFF');
+  b.classList.toggle('on', on);
+  if (b.setAttribute) b.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
+
+let togglesBuilt = false;
+function buildToggles() {
+  const bar = $('toggles');
+  if (!bar || togglesBuilt) return;
+  togglesBuilt = true;
+  const defs = [
+    ['autoWin', '自動和了'],
+    ['noCalls', '鳴きなし'],
+    ['autoNuki', '自動北抜き'],
+  ];
+  for (const [key, label] of defs) {
+    const b = mkBtn('', () => {
+      settings[key] = !settings[key];
+      paintToggle(b, label, settings[key]);
+      maybeAutoAct(); // apply to a pending decision right away
+    }, 'tog');
+    b.id = 'tog-' + key;
+    paintToggle(b, label, settings[key]);
+    bar.appendChild(b);
+  }
+}
+
+// Applies the auto-play settings -- and, after riichi, the
+// tsumogiri lock -- to the pending decision request. Returns
+// true when an action was sent (the request is consumed and no
+// decision UI is shown).
+function maybeAutoAct() {
+  if (!currentReq) return false;
+  const o = currentReq.options || {};
+  if (currentReq.kind === 'draw') {
+    // A possible win always stops for a decision unless auto-win
+    // is on -- even under riichi, and even over an auto nuki.
+    if (o.tsumo) {
+      if (!settings.autoWin) return false;
+      sendAction({ action: 'tsumo' });
+      return true;
+    }
+    if (o.nuki && settings.autoNuki) {
+      sendAction({ action: 'nuki' });
+      return true;
+    }
+    // After declaring riichi the hand is locked to tsumogiri:
+    // discard the drawn tile automatically unless a real decision
+    // remains (the engine offering nuki / ankan / kakan).
+    if (S && S.riichi[S.me] && !o.nuki &&
+        !(o.ankan && o.ankan.length) && !(o.kakan && o.kakan.length) &&
+        !o.kyushu) {
+      const drawn = currentReq.view && currentReq.view.drawn;
+      const d = (o.discards || []).find((x) => x.pai === drawn) ||
+                (o.discards || [])[0];
+      if (d) {
+        sendAction({ action: 'discard', pai: d.pai });
+        return true;
+      }
+    }
+    return false;
+  }
+  // Responses (discard / kan / nuki windows): ron follows the
+  // auto-win setting; pon / daiminkan are suppressed by no-calls.
+  // A ron chance with auto-win off always stops for a decision.
+  if (o.ron) {
+    if (!settings.autoWin) return false;
+    sendAction({ action: 'ron' });
+    return true;
+  }
+  if (currentReq.kind === 'discard_response' && settings.noCalls &&
+      (o.pon || o.daiminkan)) {
+    sendAction({ action: 'pass' });
+    return true;
+  }
+  return false;
+}
+
 // Worker messages (events + decision requests) are processed in
 // order through this pump. After a win / draw presentation the
 // pump dwells (onEvent's return value) so the result stays on
@@ -842,6 +943,7 @@ function onRequest(req) {
   currentReq = req;
   riichiArmed = false;
   selIdx = -1;
+  if (maybeAutoAct()) return; // consumed by an auto-play setting
   const bar = $('actions');
   bar.innerHTML = '';
   const o = req.options || {};
@@ -889,6 +991,7 @@ function init() {
     setStatus('配信ヘッダが不足しています');
     return;
   }
+  buildToggles();
   worker = new Worker('game-worker.js');
   worker.onmessage = (ev) => {
     const m = ev.data || {};

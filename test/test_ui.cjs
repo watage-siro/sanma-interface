@@ -4,7 +4,7 @@
 //
 // Loads the page's <script> into a vm context with a minimal DOM
 // stub (no init()/Worker: the driver calls onEvent/onRequest
-// directly) and checks three behaviours:
+// directly) and checks these behaviours:
 //   A. A hora_detail event reveals the winner's hand face-up for
 //      the win presentation, the banner shows "N符M飜" (or 役満),
 //      and the reveal clears at the next kyoku.
@@ -15,6 +15,16 @@
 //   C. While riichi is armed there is no frame highlight: only the
 //      non-declaring tiles are dimmed, declaring tiles keep their
 //      normal look.
+//   D. In normal mode there is NO visual difference on the hand:
+//      non-discardable tiles are not dimmed either -- dimming is
+//      exclusive to the riichi-armed state (and the hand tile CSS
+//      carries no glow/frame box-shadow at all).
+//   E. Auto-play toggles (自動和了 / 鳴きなし / 自動北抜き,
+//      default OFF): auto-win takes tsumo/ron, no-calls passes
+//      pon (a ron chance still stops), auto-nuki nukis. After
+//      riichi, discards auto-tsumogiri unless the engine offers
+//      nuki / ankan, and a tsumo chance still stops when auto-win
+//      is off. Toggling a setting applies to a pending request.
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -222,6 +232,148 @@ assert(reachOkCount === 0, 'C: no tile may carry a frame highlight (reach-ok)');
 assert(declaringDim === 0, 'C: declaring tile (5s) must NOT be dimmed');
 assert(otherDim === 1, 'C: non-declaring tile (2m) must be dimmed');
 
+/* ---- D: no visual difference in normal mode ---- */
+S = freshKyoku(); S.me = 0;
+startKyoku(HAND13);
+onEvent({ type: 'tsumo', actor: 0, pai: '2p' });
+// 'E' is deliberately NOT among the discard options.
+const discardsD = ['2m','3m','4m','3p','4p','5p','6s','7s','8s','9s','F','5s','2p']
+  .map((p) => ({ pai: p, riichi: false }));
+onRequest({ kind: 'draw', options: { discards: discardsD, tsumo: false,
+  nuki: false, ankan: [], kakan: [], kyushu: false } });
+for (const t of handTiles()) {
+  const src = t.children[0] ? t.children[0].src : '';
+  if (src.includes('Ton'))
+    assert(!t.classList.contains('dim') && !t.classList.contains('clickable'),
+      'D: non-discardable tile must look plain in normal mode (no dim)');
+  if (src.includes('Man2'))
+    assert(t.classList.contains('clickable') && !t.classList.contains('dim'),
+      'D: discardable tile is clickable but not dimmed in normal mode');
+}
+
+/* ---- E: auto-play toggles ---- */
+Atomics.store(sabI32, 0, 0); // drop section B's leftover flag
+buildToggles();
+const togBtn = (key) => $id('toggles').children.find((b) => b.id === 'tog-' + key);
+assert(togBtn('autoWin') && togBtn('noCalls') && togBtn('autoNuki'),
+  'E: the three toggle buttons exist');
+assert(!settings.autoWin && !settings.noCalls && !settings.autoNuki,
+  'E: all toggles default to OFF');
+assert(!togBtn('autoWin').classList.contains('on'),
+  'E: toggle buttons start in the off state');
+function lastSent() {
+  if (Atomics.load(sabI32, 0) !== 1) return null;
+  const len = Atomics.load(sabI32, 1);
+  const o = JSON.parse(new TextDecoder().decode(sabU8.slice(8, 8 + len)));
+  Atomics.store(sabI32, 0, 0);
+  return o;
+}
+const drawReq = (opts, drawn) => onRequest({ kind: 'draw',
+  view: { drawn }, options: Object.assign({ discards: [], tsumo: false,
+    nuki: false, ankan: [], kakan: [], kyushu: false }, opts) });
+const actBtn = (label) => $id('actions').children
+  .find((b) => b.textContent === label);
+
+// E1: auto-win takes a tsumo automatically.
+S = freshKyoku(); S.me = 0;
+startKyoku(HAND13);
+onEvent({ type: 'tsumo', actor: 0, pai: '5s' });
+togBtn('autoWin').click();
+assert(settings.autoWin && togBtn('autoWin').classList.contains('on'),
+  'E1: clicking the toggle turns auto-win ON');
+drawReq({ tsumo: true, discards: [{ pai: '5s', riichi: false }] }, '5s');
+let sent = lastSent();
+assert(sent && sent.action === 'tsumo',
+  'E1: auto-win should send tsumo, got ' + JSON.stringify(sent));
+assert(currentReq === null, 'E1: request consumed by auto-win');
+
+// E2: with auto-win OFF the same request stops for a decision.
+togBtn('autoWin').click();
+drawReq({ tsumo: true, discards: [{ pai: '5s', riichi: false }] }, '5s');
+assert(lastSent() === null && currentReq !== null,
+  'E2: tsumo decision must stop when auto-win is OFF');
+actBtn('ツモ').click();
+sent = lastSent();
+assert(sent && sent.action === 'tsumo', 'E2: manual tsumo button still works');
+
+// E3: no-calls passes a pon; a ron chance still stops (auto-win off).
+togBtn('noCalls').click();
+onRequest({ kind: 'discard_response',
+  context: { discarder: 1, pai: '5s' },
+  options: { ron: false, pon: true, daiminkan: false, pass: true } });
+sent = lastSent();
+assert(sent && sent.action === 'pass',
+  'E3: no-calls should auto-pass a pon, got ' + JSON.stringify(sent));
+onRequest({ kind: 'discard_response',
+  context: { discarder: 1, pai: '5s' },
+  options: { ron: true, pon: true, daiminkan: false, pass: true } });
+assert(lastSent() === null && currentReq !== null,
+  'E3: ron chance must stop even with no-calls ON (auto-win OFF)');
+actBtn('パス').click();
+lastSent();
+
+// E4: auto-win takes the ron even with no-calls on.
+togBtn('autoWin').click();
+onRequest({ kind: 'discard_response',
+  context: { discarder: 1, pai: '5s' },
+  options: { ron: true, pon: true, daiminkan: false, pass: true } });
+sent = lastSent();
+assert(sent && sent.action === 'ron',
+  'E4: auto-win should send ron, got ' + JSON.stringify(sent));
+togBtn('autoWin').click(); // back OFF
+togBtn('noCalls').click(); // back OFF
+
+// E5: auto-nuki fires on a draw offer.
+togBtn('autoNuki').click();
+drawReq({ nuki: true, discards: [{ pai: '5s', riichi: false }] }, '5s');
+sent = lastSent();
+assert(sent && sent.action === 'nuki',
+  'E5: auto-nuki should send nuki, got ' + JSON.stringify(sent));
+togBtn('autoNuki').click(); // back OFF
+
+// E6: riichi locks discards to auto-tsumogiri.
+S = freshKyoku(); S.me = 0;
+startKyoku(HAND13);
+onEvent({ type: 'tsumo', actor: 0, pai: '2p' });
+onEvent({ type: 'reach', actor: 0 });
+onEvent({ type: 'dahai', actor: 0, pai: '5s', tsumogiri: false });
+assert(S.riichi[0] === true, 'E6: riichi state tracked');
+onEvent({ type: 'tsumo', actor: 0, pai: '7s' });
+drawReq({ discards: [{ pai: '7s', riichi: false }] }, '7s');
+sent = lastSent();
+assert(sent && sent.action === 'discard' && sent.pai === '7s',
+  'E6: riichi should auto-tsumogiri the drawn tile, got ' + JSON.stringify(sent));
+
+// E7: ... but an offered ankan stops the auto-tsumogiri.
+onEvent({ type: 'tsumo', actor: 0, pai: '7s' });
+drawReq({ discards: [{ pai: '7s', riichi: false }], ankan: ['7s'] }, '7s');
+assert(lastSent() === null && currentReq !== null,
+  'E7: an offered ankan must stop the riichi auto-tsumogiri');
+$id('actions').children.find((b) => b.textContent.indexOf('暗槓') === 0).click();
+sent = lastSent();
+assert(sent && sent.action === 'ankan', 'E7: manual ankan still works');
+
+// E8: an offered nuki stops too; toggling auto-nuki ON mid-request
+// applies to the pending request immediately.
+onEvent({ type: 'tsumo', actor: 0, pai: 'N' });
+drawReq({ discards: [{ pai: 'N', riichi: false }], nuki: true }, 'N');
+assert(lastSent() === null && currentReq !== null,
+  'E8: an offered nuki must stop the riichi auto-tsumogiri');
+togBtn('autoNuki').click();
+sent = lastSent();
+assert(sent && sent.action === 'nuki',
+  'E8: toggling auto-nuki ON should nuki the pending request, got ' +
+  JSON.stringify(sent));
+togBtn('autoNuki').click(); // back OFF
+
+// E9: a tsumo chance under riichi still stops when auto-win is OFF.
+onEvent({ type: 'tsumo', actor: 0, pai: '7s' });
+drawReq({ tsumo: true, discards: [{ pai: '7s', riichi: false }] }, '7s');
+assert(lastSent() === null && currentReq !== null,
+  'E9: riichi tsumo chance must stop when auto-win is OFF');
+actBtn('ツモ').click();
+lastSent();
+
 JSON.stringify(failures);
 `;
 
@@ -233,12 +385,13 @@ try {
   process.exit(1);
 }
 
-// CSS side of C: the reach-mode rules must strip the frames, and no
+// CSS side of C/D: hand tiles carry no glow/frame at all (the
+// clickable and selected rules must not set a box-shadow), and no
 // reach-ok styling may remain anywhere in the page.
-if (!/\.reach-mode \.tile\.clickable\s*\{\s*box-shadow:\s*none/.test(html))
-  failures.push('C: CSS rule stripping the clickable frame in reach-mode is missing');
-if (!/\.reach-mode \.tile\.selected\s*\{\s*box-shadow:\s*none/.test(html))
-  failures.push('C: CSS rule stripping the selected frame in reach-mode is missing');
+if (/\.hand \.tile\.clickable\s*\{[^}]*box-shadow/.test(html))
+  failures.push('C: clickable hand tiles must not carry a glow/frame (box-shadow)');
+if (/\.hand \.tile\.selected\s*\{[^}]*box-shadow/.test(html))
+  failures.push('C: the selected hand tile must not carry a glow/frame (box-shadow)');
 if (html.includes('reach-ok'))
   failures.push('C: reach-ok styling/logic still present in index.html');
 

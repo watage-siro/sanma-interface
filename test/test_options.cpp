@@ -21,6 +21,16 @@
 //     and kans must NOT be offered -- the engine requires a discard
 //     there and replaces anything else with a fallback (an offered
 //     nuki produced a violation + fallback at seed 2026, seat 0).
+//  6. Riichi nuki: drawing the North itself preserves the wait
+//     set, so nuki IS offered under riichi (engine legalDrawAction
+//     allows it) and maps to a Nuki action.
+//  7. Riichi nuki negative: nuking one North of a North pair on an
+//     unrelated draw breaks the pair and changes the wait, so
+//     nuki must NOT be offered under riichi.
+//  8. Riichi ankan: four copies completed by the drawn tile with
+//     the wait set preserved -> offered and maps.
+//  9. Riichi ankan negative: the same four copies on an unrelated
+//     draw are okurikikan (prohibited) -> not offered.
 
 #include <cstring>
 #include <iostream>
@@ -184,6 +194,105 @@ int main() {
               "kakan not offered in post-pon window");
         CHECK(a.type == ActType::Discard,
               "post-pon nuki answer falls back to a discard");
+    }
+
+    // ---- scenario 6: riichi nuki offered on a drawn North ----
+    {
+        View v = baseView();
+        v.hand = tenpaiHand13();
+        v.hand.push_back({30, false}); // drew North (type 30)
+        v.hasDrawn = true;
+        v.drawn = {30, false};
+        v.liveDraws = 5;
+        v.ownDraws = 5;
+        v.riichi[0] = true;
+
+        g_nextAction = R"({"action":"nuki"})";
+        Action a = human.onDraw(v);
+        json req = json::parse(g_lastRequest);
+        CHECK(req["options"]["nuki"] == true,
+              "riichi nuki offered when the drawn tile is North");
+        CHECK(a.type == ActType::Nuki,
+              "riichi nuki answer maps to Nuki action");
+    }
+
+    // ---- scenario 7: riichi nuki barred when it breaks the pair ----
+    {
+        View v = baseView();
+        // 234p 345p 678p 23s + North pair (tenpai on 1s/4s), drew 9s.
+        v.hand = {{10, false}, {11, false}, {12, false},
+                  {11, false}, {12, false}, {13, false},
+                  {14, false}, {15, false}, {16, false},
+                  {19, false}, {20, false},
+                  {30, false}, {30, false},
+                  {26, false}}; // drew 9s
+        v.hasDrawn = true;
+        v.drawn = {26, false};
+        v.liveDraws = 5;
+        v.ownDraws = 5;
+        v.riichi[0] = true;
+
+        g_nextAction = R"({"action":"discard","pai":"9s"})";
+        Action a = human.onDraw(v);
+        json req = json::parse(g_lastRequest);
+        CHECK(req["options"]["nuki"] == false,
+              "riichi nuki not offered when it breaks the North pair");
+        CHECK(a.type == ActType::Discard && a.tileType == 26,
+              "riichi tsumogiri answer maps to Discard action");
+    }
+
+    // ---- scenario 8: riichi ankan offered with the drawn 4th copy ----
+    {
+        View v = baseView();
+        // 111m + 234p 345p 678p + 5s tanki; drew the fourth 1m.
+        // Kan leaves the same {5s} wait with the kan as a fixed meld.
+        v.hand = {{0, false}, {0, false}, {0, false},
+                  {10, false}, {11, false}, {12, false},
+                  {11, false}, {12, false}, {13, false},
+                  {14, false}, {15, false}, {16, false},
+                  {22, false},
+                  {0, false}}; // drew 1m
+        v.hasDrawn = true;
+        v.drawn = {0, false};
+        v.liveDraws = 5;
+        v.ownDraws = 5;
+        v.riichi[0] = true;
+
+        g_nextAction = R"({"action":"ankan","pai":"1m"})";
+        Action a = human.onDraw(v);
+        json req = json::parse(g_lastRequest);
+        bool ankanOffered = false;
+        for (const auto& t : req["options"]["ankan"])
+            if (t == "1m") ankanOffered = true;
+        CHECK(ankanOffered,
+              "riichi ankan offered with the drawn 4th copy");
+        CHECK(a.type == ActType::Ankan && a.tileType == 0,
+              "riichi ankan answer maps to Ankan action");
+    }
+
+    // ---- scenario 9: riichi ankan barred on an unrelated draw ----
+    {
+        View v = baseView();
+        // Same four 1m in hand, but the drawn tile is the 5s tanki
+        // tile: a riichi kan must be made with the drawn tile.
+        v.hand = {{0, false}, {0, false}, {0, false}, {0, false},
+                  {10, false}, {11, false}, {12, false},
+                  {11, false}, {12, false}, {13, false},
+                  {14, false}, {15, false}, {16, false},
+                  {22, false}}; // drew 5s
+        v.hasDrawn = true;
+        v.drawn = {22, false};
+        v.liveDraws = 5;
+        v.ownDraws = 5;
+        v.riichi[0] = true;
+
+        g_nextAction = R"({"action":"discard","pai":"5s"})";
+        Action a = human.onDraw(v);
+        json req = json::parse(g_lastRequest);
+        CHECK(req["options"]["ankan"].empty(),
+              "riichi ankan not offered on an unrelated draw");
+        CHECK(a.type == ActType::Discard && a.tileType == 22,
+              "riichi tsumogiri answer maps in ankan-negative case");
     }
 
     // ---- scenario 3: useless tile -> silent auto-pass ----
