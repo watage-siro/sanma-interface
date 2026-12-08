@@ -1,0 +1,250 @@
+// DOM-stub tests for web/index.html's game UI.
+//
+//   node test/test_ui.cjs
+//
+// Loads the page's <script> into a vm context with a minimal DOM
+// stub (no init()/Worker: the driver calls onEvent/onRequest
+// directly) and checks three behaviours:
+//   A. A hora_detail event reveals the winner's hand face-up for
+//      the win presentation, the banner shows "N符M飜" (or 役満),
+//      and the reveal clears at the next kyoku.
+//   B. Hand-tile selection is per tile INSTANCE: with three copies
+//      of the same tile, tapping one floats only that one; tapping
+//      another copy moves the selection (no discard); tapping the
+//      same copy again discards it.
+//   C. While riichi is armed there is no frame highlight: only the
+//      non-declaring tiles are dimmed, declaring tiles keep their
+//      normal look.
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+/* ---------------- minimal DOM stub ---------------- */
+class El {
+  constructor(tag) {
+    this.tagName = tag;
+    this.children = [];
+    this.parent = null;
+    this._classes = new Set();
+    this.style = {};
+    this._listeners = {};
+    this.textContent = '';
+    this.disabled = false;
+    this._html = '';
+  }
+  get className() { return [...this._classes].join(' '); }
+  set className(v) {
+    this._classes = new Set(String(v).split(/\s+/).filter(Boolean));
+  }
+  get classList() {
+    const s = this._classes;
+    return {
+      add: (...cs) => cs.forEach((c) => s.add(c)),
+      remove: (...cs) => cs.forEach((c) => s.delete(c)),
+      contains: (c) => s.has(c),
+      toggle: (c, force) => {
+        if (force === undefined) force = !s.has(c);
+        if (force) s.add(c); else s.delete(c);
+        return force;
+      },
+    };
+  }
+  set innerHTML(v) {
+    this._html = v;
+    if (v === '') this.children = [];
+  }
+  get innerHTML() { return this._html; }
+  appendChild(ch) { ch.parent = this; this.children.push(ch); return ch; }
+  addEventListener(type, fn) {
+    (this._listeners[type] = this._listeners[type] || []).push(fn);
+  }
+  click() {
+    for (const fn of this._listeners.click || []) fn({ target: this });
+  }
+  closest(sel) {
+    let n = this;
+    while (n) {
+      if (n._classes && sel.split('.').every((c) => !c || n._classes.has(c)))
+        return n;
+      n = n.parent;
+    }
+    return null;
+  }
+}
+
+const byId = {};
+const documentStub = {
+  createElement: (tag) => new El(tag),
+  getElementById: (id) => byId[id] || (byId[id] = new El('div')),
+  addEventListener: () => {},
+};
+
+const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'),
+                             'utf8');
+const m = html.match(/<script>([\s\S]*)<\/script>/);
+if (!m) { console.error('no <script> found'); process.exit(1); }
+
+const sandbox = {
+  document: documentStub,
+  window: {},
+  console,
+  setTimeout,
+  clearTimeout,
+  TextEncoder,
+  TextDecoder,
+  SharedArrayBuffer,
+};
+vm.createContext(sandbox);
+vm.runInContext(m[1], sandbox, { filename: 'index.html.js' });
+
+/* ---------------- driver (runs in the page's context) ---------------- */
+const driver = String.raw`
+'use strict';
+const failures = [];
+function assert(cond, msg) { if (!cond) failures.push(msg); }
+const $id = (id) => document.getElementById(id);
+function imgSrcs(box) {
+  // hand boxes hold .sidewrap > .tile > img (opponents) or .tile > img
+  const out = [];
+  const walk = (el) => {
+    if (el.tagName === 'img') out.push(el.src);
+    for (const c of el.children) walk(c);
+  };
+  walk(box);
+  return out;
+}
+function startKyoku(tehai0) {
+  onEvent({ type: 'start_kyoku', scores: [35000, 35000, 35000],
+    honba: 0, kyotaku: 0, oya: 0, bakaze: 'E', kyoku: 1,
+    dora_marker: 'E',
+    tehai: [tehai0, Array(13).fill('?'), Array(13).fill('?')] });
+}
+const HAND13 = ['2m','3m','4m','3p','4p','5p','6s','7s','8s','9s','E','F','5s'];
+
+/* ---- A: reveal + fu/han banner (ron) ---- */
+S = freshKyoku(); S.me = 0;
+startKyoku(HAND13);
+let srcs = imgSrcs($id('handR'));
+assert(srcs.length === 13 && srcs.every((s) => s.includes('Blank')),
+  'A: opponent hand should start as 13 backs, got ' + JSON.stringify(srcs));
+onEvent({ type: 'hora_detail', actor: 1, han: 2, fu: 30, yakuman: 0,
+  tehai: ['1m','2m','3m','4p','5p','6p','7s','8s','9s','2s','3s'],
+  pai: '4s' });
+onEvent({ type: 'hora', actor: 1, target: 0, pai: '4s',
+  deltas: [-8000, 8000, 0] });
+onEvent({ type: 'hora_scores', scores: [27000, 43000, 35000] });
+srcs = imgSrcs($id('handR'));
+assert(srcs.length === 12,
+  'A: revealed hand should show 11 concealed + winning tile, got ' + srcs.length);
+assert(srcs.every((s) => !s.includes('Blank')),
+  'A: revealed hand must be face-up, got ' + JSON.stringify(srcs));
+assert(srcs[srcs.length - 1].includes('Sou4'),
+  'A: last revealed tile should be the winning tile 4s, got ' + srcs[srcs.length - 1]);
+const bannerA = $id('banner').textContent;
+assert(bannerA.includes('30符2飜'), 'A: banner should show 30符2飜: ' + bannerA);
+assert(bannerA.includes('8000点'), 'A: banner should show 8000点: ' + bannerA);
+startKyoku(HAND13);
+srcs = imgSrcs($id('handR'));
+assert(srcs.length === 13 && srcs.every((s) => s.includes('Blank')),
+  'A: reveal must clear at the next kyoku');
+
+/* ---- A2: tsumo yakuman reveal (left seat) ---- */
+onEvent({ type: 'tsumo', actor: 2, pai: '?' });
+onEvent({ type: 'hora_detail', actor: 2, han: 13, fu: 0, yakuman: 1,
+  tehai: ['1m','9m','1p','9p','1s','9s','E','S','W','N','P','F','C'],
+  pai: 'N' });
+onEvent({ type: 'hora', actor: 2, target: 2, pai: 'N',
+  deltas: [-24000, -8000, 32000], scores: [19000, 27000, 59000] });
+srcs = imgSrcs($id('handL'));
+assert(srcs.length === 14 && srcs.every((s) => !s.includes('Blank')),
+  'A2: tsumo winner hand should be revealed (14 tiles), got ' + srcs.length);
+const bannerA2 = $id('banner').textContent;
+assert(bannerA2.includes('役満'), 'A2: banner should show 役満: ' + bannerA2);
+assert(bannerA2.includes('24000点'), 'A2: banner should show 24000点: ' + bannerA2);
+
+/* ---- B: per-instance selection ---- */
+S = freshKyoku(); S.me = 0;
+startKyoku(['3p','3p','3p','7s','9s','2m','4m','6m','8m','1p','9p','E','F']);
+onEvent({ type: 'tsumo', actor: 0, pai: '5s' });
+sab = new SharedArrayBuffer(4096);
+sabI32 = new Int32Array(sab);
+sabU8 = new Uint8Array(sab);
+const discardsB = ['3p','7s','9s','2m','4m','6m','8m','1p','9p','E','F','5s']
+  .map((p) => ({ pai: p, riichi: false }));
+onRequest({ kind: 'draw', options: { discards: discardsB, tsumo: false,
+  nuki: false, ankan: [], kakan: [], kyushu: false } });
+const handTiles = () => $id('hand0').children;
+const pin3Idx = () => handTiles()
+  .map((t, i) => (t.children[0] && t.children[0].src.includes('Pin3') ? i : -1))
+  .filter((i) => i >= 0);
+const selectedIdx = () => handTiles()
+  .map((t, i) => (t.classList.contains('selected') ? i : -1))
+  .filter((i) => i >= 0);
+assert(pin3Idx().length === 3, 'B: expected three 3p tiles, got ' + pin3Idx().length);
+let p3 = pin3Idx();
+handTiles()[p3[0]].click();
+assert(JSON.stringify(selectedIdx()) === JSON.stringify([p3[0]]),
+  'B: tapping one 3p must float only that copy, selected=' + selectedIdx());
+handTiles()[p3[1]].click();
+assert(JSON.stringify(selectedIdx()) === JSON.stringify([p3[1]]),
+  'B: tapping another copy must move the selection only, selected=' + selectedIdx());
+assert(Atomics.load(sabI32, 0) === 0, 'B: no discard may be sent yet');
+handTiles()[p3[1]].click();
+assert(Atomics.load(sabI32, 0) === 1, 'B: second tap on same copy must discard');
+const lenB = Atomics.load(sabI32, 1);
+const sentB = JSON.parse(new TextDecoder().decode(sabU8.slice(8, 8 + lenB)));
+assert(sentB.action === 'discard' && sentB.pai === '3p',
+  'B: sent action should be discard 3p, got ' + JSON.stringify(sentB));
+
+/* ---- C: riichi-armed display ---- */
+S = freshKyoku(); S.me = 0;
+startKyoku(HAND13);
+onEvent({ type: 'tsumo', actor: 0, pai: '2p' });
+const discardsC = ['2m','3m','4m','3p','4p','5p','6s','7s','8s','9s','E','F','5s','2p']
+  .map((p) => ({ pai: p, riichi: p === '5s' }));
+onRequest({ kind: 'draw', options: { discards: discardsC, tsumo: false,
+  nuki: false, ankan: [], kakan: [], kyushu: false } });
+const reachBtn = $id('actions').children
+  .find((b) => b.textContent === '立直');
+assert(!!reachBtn, 'C: riichi button should be offered');
+reachBtn.click();
+assert($id('hand0').classList.contains('reach-mode'),
+  'C: hand should be in reach-mode while riichi is armed');
+let reachOkCount = 0, declaringDim = -1, otherDim = -1;
+for (const t of handTiles()) {
+  if (t.classList.contains('reach-ok')) reachOkCount++;
+  const src = t.children[0] ? t.children[0].src : '';
+  if (src.includes('Sou5') && !src.includes('Dora')) declaringDim = t.classList.contains('dim') ? 1 : 0;
+  if (src.includes('Man2')) otherDim = t.classList.contains('dim') ? 1 : 0;
+}
+assert(reachOkCount === 0, 'C: no tile may carry a frame highlight (reach-ok)');
+assert(declaringDim === 0, 'C: declaring tile (5s) must NOT be dimmed');
+assert(otherDim === 1, 'C: non-declaring tile (2m) must be dimmed');
+
+JSON.stringify(failures);
+`;
+
+let failures;
+try {
+  failures = JSON.parse(vm.runInContext(driver, sandbox, { filename: 'driver.js' }));
+} catch (e) {
+  console.error('driver error:', e);
+  process.exit(1);
+}
+
+// CSS side of C: the reach-mode rules must strip the frames, and no
+// reach-ok styling may remain anywhere in the page.
+if (!/\.reach-mode \.tile\.clickable\s*\{\s*box-shadow:\s*none/.test(html))
+  failures.push('C: CSS rule stripping the clickable frame in reach-mode is missing');
+if (!/\.reach-mode \.tile\.selected\s*\{\s*box-shadow:\s*none/.test(html))
+  failures.push('C: CSS rule stripping the selected frame in reach-mode is missing');
+if (html.includes('reach-ok'))
+  failures.push('C: reach-ok styling/logic still present in index.html');
+
+if (failures.length) {
+  for (const f of failures) console.log('FAIL:', f);
+  console.log(`TEST FAILED (${failures.length})`);
+  process.exit(1);
+}
+console.log('TEST PASSED');

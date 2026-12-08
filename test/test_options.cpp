@@ -17,6 +17,10 @@
 //     offer riichi -- nukidora keeps the hand menzen (engine
 //     legalDrawAction has no nuki condition). A previous version
 //     required nuki == 0 and barred riichi for the whole kyoku.
+//  5. Regression: in the post-pon window (hasDrawn == false) nuki
+//     and kans must NOT be offered -- the engine requires a discard
+//     there and replaces anything else with a fallback (an offered
+//     nuki produced a violation + fallback at seed 2026, seat 0).
 
 #include <cstring>
 #include <iostream>
@@ -147,6 +151,39 @@ int main() {
                   std::to_string(nuki) + ")");
         CHECK(a.type == ActType::Riichi && a.tileType == 22,
               "post-nuki riichi answer maps to Riichi action");
+    }
+
+    // ---- scenario 5: post-pon window offers no nuki / kan ----
+    {
+        View v = baseView();
+        // 11 closed tiles after a pon of 2m: four 9p (ankan bait),
+        // a North (nuki bait) and a spare 2m (kakan bait).
+        v.hand = {{17, false}, {17, false}, {17, false}, {17, false},
+                  {30, false},
+                  {1, false}, {2, false}, {3, false},
+                  {22, false}, {23, false}, {24, false}};
+        MeldState pon;
+        pon.kind = MeldKind::Pon;
+        pon.tiles = {{1, false}, {1, false}, {1, false}};
+        pon.from = 1;
+        pon.calledType = 1;
+        v.melds[0] = {pon};
+        v.hasDrawn = false;
+        v.ponCalledType = 1;
+        v.liveDraws = 5;
+        v.ownDraws = 5;
+
+        g_nextAction = R"({"action":"nuki"})";
+        Action a = human.onDraw(v);
+        json req = json::parse(g_lastRequest);
+        CHECK(req["options"]["nuki"] == false,
+              "nuki not offered in post-pon window");
+        CHECK(req["options"]["ankan"].empty(),
+              "ankan not offered in post-pon window");
+        CHECK(req["options"]["kakan"].empty(),
+              "kakan not offered in post-pon window");
+        CHECK(a.type == ActType::Discard,
+              "post-pon nuki answer falls back to a discard");
     }
 
     // ---- scenario 3: useless tile -> silent auto-pass ----

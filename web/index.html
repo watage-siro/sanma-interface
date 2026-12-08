@@ -134,8 +134,12 @@
   .hand .tile.clickable { cursor: pointer; box-shadow: 0 0 0 .45cqw #fbd38d; }
   .hand .tile.clickable:hover { transform: translateY(-1cqw); }
   .hand .tile.selected { transform: translateY(-1.2cqw); box-shadow: 0 0 0 .55cqw #f6e05e; }
-  .hand .tile.reach-ok { box-shadow: 0 0 0 .55cqw #fc8181; background: #fff5f5; }
-  .hand .tile.reach-ok.selected { transform: translateY(-1.2cqw); box-shadow: 0 0 0 .6cqw #e53e3e; }
+  /* While riichi is armed there are no frame highlights at all:
+     tiles that cannot declare stay dimmed (the plain .dim rule),
+     declaring tiles keep their normal look (selection still
+     floats the tile, but without the gold frame). */
+  .hand.self.reach-mode .tile.clickable { box-shadow: none; }
+  .hand.self.reach-mode .tile.selected { box-shadow: none; }
   .hand .tile.dim { opacity: .45; }
   .hand.right {
     right: 1.2cqw; top: 50%; transform: translateY(-50%);
@@ -268,7 +272,7 @@ function freshKyoku() {
     myHand: [], myDrawn: null, counts: [13, 13, 13],
     melds: [[], [], []], rivers: [[], [], []], nuki: [0, 0, 0],
     riichi: [false, false, false], pendingReach: -1, lastRiver: null,
-    pendingWin: null,
+    pendingWin: null, winInfo: {}, reveal: {}, revealPai: {},
   };
 }
 function seatName(p) {
@@ -384,6 +388,14 @@ function onEvent(e) {
     case 'dora':
       S.dora.push(e.pai);
       break;
+    case 'hora_detail':
+      // Posted by the stream just before the hora event: the
+      // winner's fu/han and concealed hand (without the winning
+      // tile). The hand is revealed while the win banner dwells.
+      S.winInfo[e.actor] = { han: e.han, fu: e.fu, yakuman: e.yakuman };
+      S.reveal[e.actor] = e.tehai || [];
+      S.revealPai[e.actor] = e.pai;
+      break;
     case 'hora': {
       // Collect the win(s); the presentation is finalized when the
       // settled scores arrive (hora_scores, or scores on a tsumo).
@@ -448,6 +460,18 @@ function moveLines(deltas) {
   return parts.length ? '点数移動: ' + parts.join(' / ') : '';
 }
 
+// "30符4飜 " / "役満 " prefix for a win line, from the hora_detail
+// event. Empty when the detail is missing or unusable (no han).
+function fuHanText(info) {
+  if (!info) return '';
+  if (info.yakuman >= 1) {
+    const names = { 1: '役満', 2: 'ダブル役満', 3: 'トリプル役満' };
+    return (names[info.yakuman] || '役満×' + info.yakuman) + ' ';
+  }
+  if (info.han >= 1) return info.fu + '符' + info.han + '飜 ';
+  return '';
+}
+
 // Settles a win once the final scores are known: updates the score
 // chips, shows the hand value + who paid whom in the banner, and
 // returns the 3s dwell so the presentation stays on screen before
@@ -473,7 +497,7 @@ function finishWin(finalScores) {
       pts = (w.deltas ? w.deltas[w.actor] : 0) - 200 * S.honba;
     }
     lines.push((isTsumo ? 'ツモ！ ' : 'ロン！ ') + seatName(w.actor) +
-               ' ' + pts + '点');
+               ' ' + fuHanText(S.winInfo[w.actor]) + pts + '点');
   }
   const mv = moveLines(moves);
   if (mv) lines.push(mv);
@@ -603,14 +627,18 @@ function renderHands() {
   const reachSet = clickable
     ? new Set(clickable.discards.filter((d) => d.riichi).map((d) => d.pai)) : new Set();
   const active = riichiArmed ? reachSet : discardable;
-  const mkMine = (name, extra) => {
+  mine.classList.toggle('reach-mode', !!riichiArmed);
+  // Selection is per tile INSTANCE (its position in the rendered
+  // row), never per tile type: with several copies of the same tile
+  // only the tapped one floats. idx runs over the sorted hand,
+  // with the drawn tile at index sorted.length.
+  const mkMine = (name, idx, extra) => {
     const t = tileEl(name, 'sz-hand', extra);
     if (clickable) {
       if (active.has(name)) {
         t.classList.add('clickable');
-        if (riichiArmed) t.classList.add('reach-ok');
-        if (selTile === name) t.classList.add('selected');
-        t.addEventListener('click', () => onTileClick(name));
+        if (selIdx === idx) t.classList.add('selected');
+        t.addEventListener('click', () => onTileClick(name, idx));
       } else {
         t.classList.add('dim');
         // Tapping a non-discardable tile also cancels the selection.
@@ -620,15 +648,23 @@ function renderHands() {
     return t;
   };
   const sorted = sortHand(S.myHand);
-  for (const name of sorted) mine.appendChild(mkMine(name));
-  if (S.myDrawn) mine.appendChild(mkMine(S.myDrawn, 'drawn'));
-  // opponents (face-down backs, count only)
+  sorted.forEach((name, i) => mine.appendChild(mkMine(name, i)));
+  if (S.myDrawn) mine.appendChild(mkMine(S.myDrawn, sorted.length, 'drawn'));
+  // opponents: face-down backs by count, except a winner whose
+  // hand is revealed during the win presentation (hora_detail).
   for (const p of [0, 1, 2]) {
     if (p === S.me) continue;
     const rel = relSeat(p);
     const box = rel === 'R' ? hr : hl;
-    for (let i = 0; i < S.counts[p]; i++)
-      box.appendChild(sideTileEl('?', 'sz-hand', rel));
+    if (S.reveal[p]) {
+      for (const name of sortHand(S.reveal[p]))
+        box.appendChild(sideTileEl(name, 'sz-hand', rel));
+      if (S.revealPai[p])
+        box.appendChild(sideTileEl(S.revealPai[p], 'sz-hand', rel));
+    } else {
+      for (let i = 0; i < S.counts[p]; i++)
+        box.appendChild(sideTileEl('?', 'sz-hand', rel));
+    }
   }
 }
 
@@ -727,7 +763,7 @@ function showFinal() {
 /* ================= worker / actions ================= */
 let worker = null, sab = null, sabI32 = null, sabU8 = null;
 let currentReq = null, riichiArmed = false;
-let selTile = null, selTime = 0;
+let selIdx = -1, selTime = 0; // selected hand-tile instance (render index)
 
 // Worker messages (events + decision requests) are processed in
 // order through this pump. After a win / draw presentation the
@@ -758,7 +794,7 @@ function sendAction(obj) {
   Atomics.notify(sabI32, 0);
   currentReq = null;
   riichiArmed = false;
-  selTile = null;
+  selIdx = -1;
   $('actions').innerHTML = '';
   setStatus('相手の番です');
   render();
@@ -768,26 +804,28 @@ function sendAction(obj) {
 // Triggered by tapping another (non-discardable) tile or anywhere
 // on the table that is not a selectable hand tile.
 function clearSelection() {
-  if (selTile === null) return;
-  selTile = null;
+  if (selIdx < 0) return;
+  selIdx = -1;
   render();
 }
 
-function onTileClick(name) {
+function onTileClick(name, idx) {
   if (!currentReq || currentReq.kind !== 'draw') return;
   const opt = currentReq.options.discards.find((d) => d.pai === name);
   if (!opt) return;
   if (riichiArmed && !opt.riichi) return; // only declaring tiles are live
-  // First tap only selects the tile; a second tap on the same tile
-  // within 450ms confirms the discard (misclick guard).
+  // First tap only selects this tile instance; a second tap on the
+  // SAME instance within 450ms confirms the discard (misclick
+  // guard). Tapping another copy of the same tile type just moves
+  // the selection to that copy.
   const now = Date.now();
-  if (selTile === name && now - selTime <= 450) {
-    selTile = null;
+  if (selIdx === idx && now - selTime <= 450) {
+    selIdx = -1;
     if (riichiArmed) sendAction({ action: 'riichi', pai: name });
     else sendAction({ action: 'discard', pai: name });
     return;
   }
-  selTile = name;
+  selIdx = idx;
   selTime = now;
   render();
 }
@@ -803,7 +841,7 @@ function mkBtn(label, fn, cls) {
 function onRequest(req) {
   currentReq = req;
   riichiArmed = false;
-  selTile = null;
+  selIdx = -1;
   const bar = $('actions');
   bar.innerHTML = '';
   const o = req.options || {};
@@ -814,7 +852,7 @@ function onRequest(req) {
     if (reachTiles.length) {
       const rb = mkBtn('立直', () => {
         riichiArmed = !riichiArmed;
-        selTile = null;
+        selIdx = -1;
         rb.classList.toggle('armed', riichiArmed);
         render();
       });

@@ -272,9 +272,15 @@ Action HumanPlayer::onDraw(const View& v) {
         }
     }
     const bool canTsumo = tsumoWin(v);
-    const bool canNuki = !inRiichi && hc[kNorth] > 0 && v.drawable > 0;
+    // Nuki and both kans are draw-turn actions: in the post-pon
+    // window (hasDrawn == false) the engine requires a discard
+    // (legalDrawAction rejects them there), so they must not be
+    // offered. Offering them made the engine replace the answer
+    // with a fallback discard (seed 2026, seat 0).
+    const bool canNuki = v.hasDrawn && !inRiichi && hc[kNorth] > 0 &&
+                         v.drawable > 0;
     std::vector<int> ankans, kakans;
-    if (v.drawable > 0 && totalKans(v) < 4) {
+    if (v.hasDrawn && v.drawable > 0 && totalKans(v) < 4) {
         if (!inRiichi)
             for (int t = 0; t < kTileTypes; ++t)
                 if (hc[t] == 4) ankans.push_back(t);

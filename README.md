@@ -29,6 +29,16 @@ sanma-ai 側の既存コードは一切変更していない（読み取り専�
 - エンジンの mjai JSONL ログを Worker からページへ逐次送信。
   ただし他家の配牌・ツモ牌は伏せて送る（終局後に完全な牌譜を
   ダウンロード用に送る）。
+- 和了時は hora の直前に `hora_detail` イベントを割り込ませる
+  （wasm_main.cpp の HandTracker が生ログから全員の手牌・副露・
+  立直状態を追跡して生成）。中身は和了者の符・飜・役満数と、
+  上がり牌を除いた手牌（UI が3秒ポーズ中に公開表示する）。
+  符・飜はエンジン自身の scoreHand で再計算し（evalWin の状況役
+  処理もミラー）、裏ドラだけはイベントから知り得ないため、
+  実際に動いた点数と paymentsFor が一致する飜数に補正する。
+  支払い段位のプラトー内（6-7飜・8-10飜・11-12飜）で裏ドラ
+  1飜分だけが違うケースは点数から判別できないため、小さい方
+  の飜数を表示する。
 - 人間の判断点では Worker がリクエスト JSON を送り、
   SharedArrayBuffer 上の応答（Atomics.wait）をブロックして待つ。
   応答のない打牌（ロン・ポン等が不可能な場合）は自動パスで止まらない。
@@ -66,6 +76,8 @@ GitHub リポジトリ（watage-siro/sanma-interface）のルートに vercel.js
 node test/test_hanchan.cjs 42 0              # 人間席を自動操作で半荘完走
 HANCHAN_WORKER=web-sim-worker.cjs \
   node test/test_hanchan.cjs 555 2           # Web Worker 版ビルドで同様に
+node test/test_hora_detail.cjs 42 0          # hora_detail の符・飜・手牌を検証
+node test/test_ui.cjs                        # UI の DOM スタブテスト
 ```
 
 ## 対応アクション / 既知の制限
