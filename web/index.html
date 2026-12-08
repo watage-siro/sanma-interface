@@ -53,7 +53,7 @@
 
   /* center panel */
   .center {
-    position: absolute; left: 50%; top: 44%; width: 31cqw; height: 25cqw;
+    position: absolute; left: 50%; top: 46%; width: 30cqw; height: 24cqw;
     transform: translate(-50%, -50%);
     background: #111; border-radius: 2cqw; color: #e8ecf1;
   }
@@ -73,9 +73,9 @@
   .cscore .wind { font-weight: 700; }
   .cscore.dealer { background: #6b5510; border-color: #d4af37; }
   .cscore .stickicon { width: 3.12cqw; height: .63cqw; }
-  .cscore.bottom { left: 50%; bottom: -2.2cqw; transform: translateX(-50%); }
-  .cscore.right { right: -2.2cqw; top: 50%; transform: translateY(-50%) rotate(-90deg); }
-  .cscore.left { left: -2.2cqw; top: 50%; transform: translateY(-50%) rotate(90deg); }
+  .cscore.bottom { left: 50%; top: calc(100% + 2.5cqw); transform: translate(-50%, -50%); }
+  .cscore.right { left: calc(100% + 2.5cqw); top: 50%; transform: translate(-50%, -50%) rotate(-90deg); }
+  .cscore.left { left: -2.5cqw; top: 50%; transform: translate(-50%, -50%) rotate(90deg); }
 
   /* point sticks */
   .stick {
@@ -106,18 +106,18 @@
   .pond { position: absolute; display: grid; }
   .pond .cell { display: flex; align-items: center; justify-content: center; }
   .pond.self {
-    left: 50%; top: 59.5cqw; transform: translateX(-50%);
+    left: 50%; top: 63.5cqw; transform: translateX(-50%);
     grid-template-columns: repeat(6, 3.55cqw); grid-template-rows: repeat(5, 4.733cqw);
     gap: .35cqw;
   }
   .pond.right {
-    left: 65.6cqw; top: 24cqw;
-    grid-template-columns: repeat(6, 4.733cqw); grid-template-rows: repeat(6, 3.55cqw);
+    left: 70.2cqw; top: 35cqw;
+    grid-template-columns: repeat(4, 4.733cqw); grid-template-rows: repeat(6, 3.55cqw);
     gap: .3cqw;
   }
   .pond.left {
-    left: 5.6cqw; top: 24cqw;
-    grid-template-columns: repeat(6, 4.733cqw); grid-template-rows: repeat(6, 3.55cqw);
+    left: 10cqw; top: 35cqw;
+    grid-template-columns: repeat(4, 4.733cqw); grid-template-rows: repeat(6, 3.55cqw);
     gap: .3cqw;
   }
   .pond .tile.tsumogiri img { filter: grayscale(.9) brightness(.82); }
@@ -131,8 +131,12 @@
     flex-direction: row; gap: .28cqw;
   }
   .hand.self .drawn { margin-left: 1.6cqw; }
+  .hand .tile { touch-action: manipulation; }
   .hand .tile.clickable { cursor: pointer; box-shadow: 0 0 0 .45cqw #fbd38d; }
   .hand .tile.clickable:hover { transform: translateY(-1cqw); }
+  .hand .tile.selected { transform: translateY(-1.2cqw); box-shadow: 0 0 0 .55cqw #f6e05e; }
+  .hand .tile.reach-ok { box-shadow: 0 0 0 .55cqw #fc8181; background: #fff5f5; }
+  .hand .tile.reach-ok.selected { transform: translateY(-1.2cqw); box-shadow: 0 0 0 .6cqw #e53e3e; }
   .hand .tile.dim { opacity: .45; }
   .hand.right {
     right: 1.2cqw; top: 50%; transform: translateY(-50%);
@@ -506,7 +510,7 @@ function renderPonds() {
         cell.appendChild(t);
       } else {
         cell.style.gridRow = pos + 1;
-        cell.style.gridColumn = 6 - dan;
+        cell.style.gridColumn = 4 - dan;
         const t = tileEl(r.pai, 'sz-pond', cls + ' rot-l');
         if (r.riichi) t.style.transform = 'rotate(0deg)';
         cell.appendChild(t);
@@ -523,27 +527,26 @@ function renderHands() {
   const clickable = currentReq && currentReq.kind === 'draw' ? currentReq.options : null;
   const discardable = clickable
     ? new Set(clickable.discards.map((d) => d.pai)) : new Set();
-  const sorted = sortHand(S.myHand);
-  for (const name of sorted) {
-    const t = tileEl(name, 'sz-hand');
+  // While riichi is armed, only tiles the engine marks as riichi-declaring
+  // (discard options with riichi=true) stay active; everything else dims.
+  const reachSet = clickable
+    ? new Set(clickable.discards.filter((d) => d.riichi).map((d) => d.pai)) : new Set();
+  const active = riichiArmed ? reachSet : discardable;
+  const mkMine = (name, extra) => {
+    const t = tileEl(name, 'sz-hand', extra);
     if (clickable) {
-      if (discardable.has(name)) {
+      if (active.has(name)) {
         t.classList.add('clickable');
+        if (riichiArmed) t.classList.add('reach-ok');
+        if (selTile === name) t.classList.add('selected');
         t.addEventListener('click', () => onTileClick(name));
       } else t.classList.add('dim');
     }
-    mine.appendChild(t);
-  }
-  if (S.myDrawn) {
-    const t = tileEl(S.myDrawn, 'sz-hand', 'drawn');
-    if (clickable) {
-      if (discardable.has(S.myDrawn)) {
-        t.classList.add('clickable');
-        t.addEventListener('click', () => onTileClick(S.myDrawn));
-      } else t.classList.add('dim');
-    }
-    mine.appendChild(t);
-  }
+    return t;
+  };
+  const sorted = sortHand(S.myHand);
+  for (const name of sorted) mine.appendChild(mkMine(name));
+  if (S.myDrawn) mine.appendChild(mkMine(S.myDrawn, 'drawn'));
   // opponents (face-down backs, count only)
   for (const p of [0, 1, 2]) {
     if (p === S.me) continue;
@@ -649,6 +652,7 @@ function showFinal() {
 /* ================= worker / actions ================= */
 let worker = null, sab = null, sabI32 = null, sabU8 = null;
 let currentReq = null, riichiArmed = false;
+let selTile = null, selTime = 0;
 
 function sendAction(obj) {
   if (!sab) return;
@@ -659,6 +663,7 @@ function sendAction(obj) {
   Atomics.notify(sabI32, 0);
   currentReq = null;
   riichiArmed = false;
+  selTile = null;
   $('actions').innerHTML = '';
   setStatus('相手の番です');
   render();
@@ -668,8 +673,19 @@ function onTileClick(name) {
   if (!currentReq || currentReq.kind !== 'draw') return;
   const opt = currentReq.options.discards.find((d) => d.pai === name);
   if (!opt) return;
-  if (riichiArmed && opt.riichi) sendAction({ action: 'riichi', pai: name });
-  else if (!riichiArmed) sendAction({ action: 'discard', pai: name });
+  if (riichiArmed && !opt.riichi) return; // only declaring tiles are live
+  // First tap only selects the tile; a second tap on the same tile
+  // within 450ms confirms the discard (misclick guard).
+  const now = Date.now();
+  if (selTile === name && now - selTime <= 450) {
+    selTile = null;
+    if (riichiArmed) sendAction({ action: 'riichi', pai: name });
+    else sendAction({ action: 'discard', pai: name });
+    return;
+  }
+  selTile = name;
+  selTime = now;
+  render();
 }
 
 function mkBtn(label, fn, cls) {
@@ -683,6 +699,7 @@ function mkBtn(label, fn, cls) {
 function onRequest(req) {
   currentReq = req;
   riichiArmed = false;
+  selTile = null;
   const bar = $('actions');
   bar.innerHTML = '';
   const o = req.options || {};
@@ -693,7 +710,9 @@ function onRequest(req) {
     if (reachTiles.length) {
       const rb = mkBtn('立直', () => {
         riichiArmed = !riichiArmed;
+        selTile = null;
         rb.classList.toggle('armed', riichiArmed);
+        render();
       });
       bar.appendChild(rb);
     }
@@ -705,7 +724,8 @@ function onRequest(req) {
     if (o.kyushu) bar.appendChild(mkBtn('九種九牌', () => sendAction({ action: 'kyushu' })));
     const note = document.createElement('span');
     note.className = 'note';
-    note.textContent = '切る牌をタップ' + (reachTiles.length ? '（立直はボタン→牌）' : '');
+    note.textContent = '切る牌を2回タップ（1回目で選択、2回目で打牌）' +
+      (reachTiles.length ? '。立直はボタン→宣言牌を2回タップ' : '');
     bar.appendChild(note);
   } else {
     const ctx = req.context || {};
