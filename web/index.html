@@ -42,23 +42,26 @@
     flex: none; overflow: hidden;
   }
   .tile img { width: 80%; height: 80%; pointer-events: none; }
-  .tile.back { background: #b3541e; }
+  /* Tile back: the FluffyStuff set's own Back.svg (solid red
+     back), drawn full-bleed so the whole tile reads as a back. */
+  .tile.back img { width: 100%; height: 100%; }
   .sz-hand { width: 6cqw; height: 8cqw; }
-  .sz-pond { width: 3.85cqw; height: 5.13cqw; }
-  .sz-meld { width: 3.85cqw; height: 5.13cqw; }
-  .sz-dora { width: 3.85cqw; height: 5.13cqw; }
+  .sz-side { width: 5cqw; height: 6.67cqw; }
+  .sz-pond { width: 4.5cqw; height: 6cqw; }
+  .sz-meld { width: 4.5cqw; height: 6cqw; }
+  .sz-dora { width: 4.5cqw; height: 6cqw; }
   .rot-r { transform: rotate(-90deg); }  /* right seat: top faces left  */
   .rot-l { transform: rotate(90deg); }   /* left seat:  top faces right */
 
   /* center panel */
   .center {
-    position: absolute; left: 50%; top: 46%; width: 28cqw; height: 22cqw;
+    position: absolute; left: 50%; top: 42%; width: 24cqw; height: 20cqw;
     transform: translate(-50%, -50%);
     background: #111; border-radius: 2cqw; color: #e8ecf1;
   }
   .center .round {
     position: absolute; left: 50%; top: 34%; transform: translate(-50%, -50%);
-    font-size: 4.6cqw; font-weight: 700; white-space: nowrap; color: #7ee2f0;
+    font-size: 4.3cqw; font-weight: 700; white-space: nowrap; color: #7ee2f0;
   }
   .center .remain {
     position: absolute; left: 50%; top: 62%; transform: translate(-50%, -50%);
@@ -72,9 +75,9 @@
   .cscore .wind { font-weight: 700; }
   .cscore.dealer { background: #6b5510; border-color: #d4af37; }
   .cscore .stickicon { width: 3.12cqw; height: .63cqw; }
-  .cscore.bottom { left: 50%; top: calc(100% + 2.75cqw); transform: translate(-50%, -50%); }
-  .cscore.right { left: calc(100% + 2.75cqw); top: 50%; transform: translate(-50%, -50%) rotate(-90deg); }
-  .cscore.left { left: -2.75cqw; top: 50%; transform: translate(-50%, -50%) rotate(90deg); }
+  .cscore.bottom { left: 50%; top: calc(100% + 2.6cqw); transform: translate(-50%, -50%); }
+  .cscore.right { left: calc(100% + 2.6cqw); top: 50%; transform: translate(-50%, -50%) rotate(-90deg); }
+  .cscore.left { left: -2.6cqw; top: 50%; transform: translate(-50%, -50%) rotate(90deg); }
 
   /* point sticks */
   .stick {
@@ -104,20 +107,23 @@
   /* ponds */
   .pond { position: absolute; display: grid; }
   .pond .cell { display: flex; align-items: center; justify-content: center; }
+  /* Ponds hug the centre panel: the side ponds are vertically
+     centred on it (centre 42cqw) and the self pond starts right
+     below the bottom score chip. */
   .pond.self {
-    left: 50%; top: 62.8cqw; transform: translateX(-50%);
-    grid-template-columns: repeat(6, 3.85cqw); grid-template-rows: repeat(5, 5.13cqw);
-    gap: .35cqw;
+    left: 50%; top: 57.6cqw; transform: translateX(-50%);
+    grid-template-columns: repeat(6, 4.5cqw); grid-template-rows: repeat(5, 6cqw);
+    gap: .3cqw;
   }
   .pond.right {
-    left: 69.75cqw; top: 44.8cqw;
-    grid-template-columns: repeat(4, 5.13cqw); grid-template-rows: repeat(6, 3.85cqw);
-    gap: .25cqw;
+    left: 67.85cqw; top: 28cqw;
+    grid-template-columns: repeat(4, 6cqw); grid-template-rows: repeat(6, 4.5cqw);
+    gap: .2cqw;
   }
   .pond.left {
-    left: 8.98cqw; top: 44.8cqw;
-    grid-template-columns: repeat(4, 5.13cqw); grid-template-rows: repeat(6, 3.85cqw);
-    gap: .25cqw;
+    left: 7.55cqw; top: 28cqw;
+    grid-template-columns: repeat(4, 6cqw); grid-template-rows: repeat(6, 4.5cqw);
+    gap: .2cqw;
   }
   .pond .tile.tsumogiri img { filter: grayscale(.9) brightness(.82); }
   .pond .tile.tsumogiri { background: #c9c9c2; }
@@ -148,14 +154,19 @@
     left: .6cqw; top: 46%; transform: translateY(-50%);
     flex-direction: column; gap: .28cqw; align-items: center;
   }
-  .sidewrap { width: 8cqw; height: 6cqw; position: relative; flex: none; }
-  .sidewrap .tile { position: absolute; left: 50%; top: 50%; margin: -4cqw 0 0 -3cqw; }
+  .sidewrap { width: 6.67cqw; height: 5cqw; position: relative; flex: none; }
+  .sidewrap .tile { position: absolute; left: 50%; top: 50%; margin: -3.335cqw 0 0 -2.5cqw; }
 
   /* melds + nukidora */
   .melds { position: absolute; display: flex; gap: 1.6cqw; }
-  .melds.self { right: 9.5cqw; bottom: 12cqw; flex-direction: row; }
-  .melds.right { right: 10.6cqw; top: 5.8cqw; }
-  .melds.left { left: 10.6cqw; top: 5.8cqw; }
+  .melds.self { right: 8cqw; bottom: 10.5cqw; flex-direction: row; }
+  /* Side meld stacks sit in a column just inside the side hand:
+     every group is centred on the same vertical line, so a
+     rotated group's visual box is always the same 6cqw-wide
+     strip -- it can only ever reach the pond's last (19th+)
+     discard column, never the early discards. */
+  .melds.right { right: 1.13cqw; top: 6.6cqw; width: 18.54cqw; }
+  .melds.left { left: 1.13cqw; top: 6.6cqw; width: 18.54cqw; }
   .meld { display: flex; gap: .18cqw; align-items: flex-end; position: relative; }
   .meld .called-wrap { position: relative; }
   .meld .added {
@@ -166,7 +177,7 @@
   /* side-seat meld groups are rotated 90deg, so their visual length
      is the group width, not the layout height: space the stack by
      that much or consecutive groups would visually overlap */
-  .melds.right .grp, .melds.left .grp { gap: 11.4cqw; }
+  .melds.right .grp, .melds.left .grp { gap: 12.9cqw; align-items: center; }
 
   /* banner + final */
   .banner {
@@ -239,7 +250,7 @@
 const SUIT_FILE = { m: 'Man', p: 'Pin', s: 'Sou' };
 const HONOR_FILE = { E: 'Ton', S: 'Nan', W: 'Shaa', N: 'Pei', P: 'Haku', F: 'Hatsu', C: 'Chun' };
 function tileFile(name) {
-  if (name === '?') return 'Blank.svg';
+  if (name === '?') return 'Back.svg';
   const red = name.endsWith('r');
   const base = red ? name.slice(0, -1) : name;
   if (HONOR_FILE[base]) return HONOR_FILE[base] + '.svg';
@@ -675,12 +686,12 @@ function renderHands() {
     const box = rel === 'R' ? hr : hl;
     if (S.reveal[p]) {
       for (const name of sortHand(S.reveal[p]))
-        box.appendChild(sideTileEl(name, 'sz-hand', rel));
+        box.appendChild(sideTileEl(name, 'sz-side', rel));
       if (S.revealPai[p])
-        box.appendChild(sideTileEl(S.revealPai[p], 'sz-hand', rel));
+        box.appendChild(sideTileEl(S.revealPai[p], 'sz-side', rel));
     } else {
       for (let i = 0; i < S.counts[p]; i++)
-        box.appendChild(sideTileEl('?', 'sz-hand', rel));
+        box.appendChild(sideTileEl('?', 'sz-side', rel));
     }
   }
 }
@@ -742,12 +753,14 @@ function renderMelds() {
     if (S.nuki[p] > 0) {
       const n = document.createElement('div');
       n.className = 'nuki';
-      for (let i = 0; i < S.nuki[p]; i++) {
-        const t = tileEl('N', 'sz-meld');
-        if (rel === 'R') t.classList.add('rot-r');
-        if (rel === 'L') t.classList.add('rot-l');
-        n.appendChild(t);
-      }
+      for (let i = 0; i < S.nuki[p]; i++)
+        n.appendChild(tileEl('N', 'sz-meld'));
+      // Side seats: rotate the whole nuki row like a meld group,
+      // so it stacks along the wall with the same footprint as a
+      // meld (rotating each tile in place would fan them over
+      // each other and widen the row into the pond).
+      if (rel === 'R') n.style.transform = 'rotate(-90deg)';
+      if (rel === 'L') n.style.transform = 'rotate(90deg)';
       grp.appendChild(n);
     }
     box.appendChild(grp);

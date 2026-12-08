@@ -136,7 +136,7 @@ const HAND13 = ['2m','3m','4m','3p','4p','5p','6s','7s','8s','9s','E','F','5s'];
 S = freshKyoku(); S.me = 0;
 startKyoku(HAND13);
 let srcs = imgSrcs($id('handR'));
-assert(srcs.length === 13 && srcs.every((s) => s.includes('Blank')),
+assert(srcs.length === 13 && srcs.every((s) => s.includes('Back')),
   'A: opponent hand should start as 13 backs, got ' + JSON.stringify(srcs));
 onEvent({ type: 'hora_detail', actor: 1, han: 2, fu: 30, yakuman: 0,
   tehai: ['1m','2m','3m','4p','5p','6p','7s','8s','9s','2s','3s'],
@@ -147,7 +147,7 @@ onEvent({ type: 'hora_scores', scores: [27000, 43000, 35000] });
 srcs = imgSrcs($id('handR'));
 assert(srcs.length === 12,
   'A: revealed hand should show 11 concealed + winning tile, got ' + srcs.length);
-assert(srcs.every((s) => !s.includes('Blank')),
+assert(srcs.every((s) => !s.includes('Back')),
   'A: revealed hand must be face-up, got ' + JSON.stringify(srcs));
 assert(srcs[srcs.length - 1].includes('Sou4'),
   'A: last revealed tile should be the winning tile 4s, got ' + srcs[srcs.length - 1]);
@@ -156,7 +156,7 @@ assert(bannerA.includes('30符2飜'), 'A: banner should show 30符2飜: ' + bann
 assert(bannerA.includes('8000点'), 'A: banner should show 8000点: ' + bannerA);
 startKyoku(HAND13);
 srcs = imgSrcs($id('handR'));
-assert(srcs.length === 13 && srcs.every((s) => s.includes('Blank')),
+assert(srcs.length === 13 && srcs.every((s) => s.includes('Back')),
   'A: reveal must clear at the next kyoku');
 
 /* ---- A2: tsumo yakuman reveal (left seat) ---- */
@@ -167,7 +167,7 @@ onEvent({ type: 'hora_detail', actor: 2, han: 13, fu: 0, yakuman: 1,
 onEvent({ type: 'hora', actor: 2, target: 2, pai: 'N',
   deltas: [-24000, -8000, 32000], scores: [19000, 27000, 59000] });
 srcs = imgSrcs($id('handL'));
-assert(srcs.length === 14 && srcs.every((s) => !s.includes('Blank')),
+assert(srcs.length === 14 && srcs.every((s) => !s.includes('Back')),
   'A2: tsumo winner hand should be revealed (14 tiles), got ' + srcs.length);
 const bannerA2 = $id('banner').textContent;
 assert(bannerA2.includes('役満'), 'A2: banner should show 役満: ' + bannerA2);
@@ -374,6 +374,53 @@ assert(lastSent() === null && currentReq !== null,
 actBtn('ツモ').click();
 lastSent();
 
+/* ---- F: tile backs use the set's Back.svg; side-seat layout ---- */
+S = freshKyoku(); S.me = 0;
+startKyoku(HAND13);
+// dora panel: 1 indicator + 4 face-down slots, all backs = Back.svg
+srcs = imgSrcs($id('doraPanel'));
+assert(srcs.length === 5 && srcs.slice(1).every((s) => s.includes('Back')),
+  'F: dora panel face-down slots should use Back.svg, got ' + JSON.stringify(srcs));
+// opponent backs carry the .back class (full-bleed Back.svg)
+(function () {
+  const tiles = [];
+  const walk = (el) => {
+    if (el._classes && el._classes.has('tile')) tiles.push(el);
+    for (const c of el.children) walk(c);
+  };
+  walk($id('handR'));
+  assert(tiles.length === 13 && tiles.every((t) => t._classes.has('back')),
+    'F: opponent backs should carry the back class');
+  assert(tiles.every((t) => t._classes.has('sz-side')),
+    'F: opponent hand tiles should use the side size class');
+})();
+// an ankan's two face-down tiles are backs too; a side-seat nuki
+// row is rotated as a group (tiles inside stay unrotated)
+onEvent({ type: 'ankan', actor: 1, consumed: ['3p', '3p', '3p', '3p'] });
+onEvent({ type: 'nukidora', actor: 1 });
+srcs = imgSrcs($id('meldsR'));
+assert(srcs.filter((s) => s.includes('Back')).length === 2,
+  'F: ankan should show exactly 2 backs, got ' + JSON.stringify(srcs));
+(function () {
+  let nuki = null;
+  const walk = (el) => {
+    if (el._classes && el._classes.has('nuki')) nuki = el;
+    for (const c of el.children) walk(c);
+  };
+  walk($id('meldsR'));
+  assert(nuki && String(nuki.style.transform || '').includes('rotate(-90deg)'),
+    'F: right-seat nuki row should be rotated as a group');
+  const inner = [];
+  const walk2 = (el) => {
+    if (el._classes && el._classes.has('tile')) inner.push(el);
+    for (const c of el.children) walk2(c);
+  };
+  walk2(nuki);
+  assert(inner.length === 1 &&
+    !inner[0]._classes.has('rot-r') && !inner[0]._classes.has('rot-l'),
+    'F: tiles inside a side nuki group must not be rotated individually');
+})();
+
 JSON.stringify(failures);
 `;
 
@@ -394,6 +441,16 @@ if (/\.hand \.tile\.selected\s*\{[^}]*box-shadow/.test(html))
   failures.push('C: the selected hand tile must not carry a glow/frame (box-shadow)');
 if (html.includes('reach-ok'))
   failures.push('C: reach-ok styling/logic still present in index.html');
+
+// F (CSS/file side): the '?' placeholder is gone -- backs come
+// from the tile set's own Back.svg, and the pond tiles are the
+// enlarged 4.5x6 size.
+if (html.includes('Blank.svg'))
+  failures.push('F: Blank.svg placeholder still referenced in index.html');
+if (!html.includes("return 'Back.svg'"))
+  failures.push('F: tileFile should map ? to Back.svg');
+if (!/\.sz-pond\s*\{\s*width: 4\.5cqw; height: 6cqw;/.test(html))
+  failures.push('F: pond tile size should be 4.5x6cqw');
 
 if (failures.length) {
   for (const f of failures) console.log('FAIL:', f);
