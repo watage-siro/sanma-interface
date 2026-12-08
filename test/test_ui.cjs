@@ -25,6 +25,12 @@
 //      riichi, discards auto-tsumogiri unless the engine offers
 //      nuki / ankan, and a tsumo chance still stops when auto-win
 //      is off. Toggling a setting applies to a pending request.
+//   F. Tile backs come from the set's Back.svg; side-seat layout.
+//   G. Turn glow on the score chips, the pon/kan shout banner
+//      (win presentation has priority), and the discard origin:
+//      a drawn tile sits separated at the hand's right end (mine
+//      and the opponents'), tsumogiri leaves from it, tedashi
+//      leaves from inside the hand and the drawn tile merges in.
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -419,6 +425,137 @@ assert(srcs.filter((s) => s.includes('Back')).length === 2,
   assert(inner.length === 1 &&
     !inner[0]._classes.has('rot-r') && !inner[0]._classes.has('rot-l'),
     'F: tiles inside a side nuki group must not be rotated individually');
+})();
+
+/* ---- G: turn glow / call banner / discard origin ---- */
+const chipFor = (posCls) => $id('center').children
+  .find((c) => c._classes.has('cscore') && c._classes.has(posCls));
+
+// G1: the score-chip glow tracks whose turn it is.
+S = freshKyoku(); S.me = 0;
+startKyoku(HAND13); // oya = 0 = me
+assert(chipFor('bottom').classList.contains('turn'),
+  'G1: the dealer (me) should be lit at kyoku start');
+onEvent({ type: 'tsumo', actor: 1, pai: '?' });
+assert(chipFor('right').classList.contains('turn') &&
+  !chipFor('bottom').classList.contains('turn'),
+  'G1: the glow should move to the right seat on its tsumo');
+onEvent({ type: 'dahai', actor: 1, pai: '5s', tsumogiri: true });
+assert(chipFor('right').classList.contains('turn'),
+  'G1: the glow should stay with the discarder during the response window');
+onRequest({ kind: 'draw', options: { discards: discardsD, tsumo: false,
+  nuki: false, ankan: [], kakan: [], kyushu: false } });
+assert(chipFor('bottom').classList.contains('turn'),
+  'G1: a draw request should light my chip');
+onRequest({ kind: 'discard_response',
+  context: { discarder: 2, pai: '5s' },
+  options: { ron: false, pon: false, daiminkan: false, pass: true } });
+assert(chipFor('left').classList.contains('turn'),
+  'G1: a response window should light the discarder (left seat)');
+$id('actions').children.find((b) => b.textContent === 'パス').click();
+lastSent();
+
+// G2: pon / kan shout banner (all kans are just カン).
+S = freshKyoku(); S.me = 0;
+startKyoku(HAND13);
+onEvent({ type: 'tsumo', actor: 0, pai: '5s' });
+onEvent({ type: 'dahai', actor: 0, pai: '5s', tsumogiri: true });
+onEvent({ type: 'pon', actor: 1, target: 0, pai: '5s',
+  consumed: ['5s', '5s'] });
+let cb = $id('callBanner');
+assert(cb.textContent === 'ポン' && cb.style.display === 'block',
+  'G2: pon should shout ポン, got "' + cb.textContent + '" / ' + cb.style.display);
+onEvent({ type: 'dahai', actor: 1, pai: '2m', tsumogiri: false });
+onEvent({ type: 'kakan', actor: 1, pai: '5s',
+  consumed: ['5s', '5s', '5s', '5s'] });
+assert(cb.textContent === 'カン' && cb.style.display === 'block',
+  'G2: kakan should shout カン, got "' + cb.textContent + '"');
+onEvent({ type: 'tsumo', actor: 1, pai: '?' });
+onEvent({ type: 'ankan', actor: 1, consumed: ['9s', '9s', '9s', '9s'] });
+assert(cb.textContent === 'カン' && cb.style.display === 'block',
+  'G2: ankan should shout カン, got "' + cb.textContent + '"');
+onEvent({ type: 'tsumo', actor: 1, pai: '?' });
+onEvent({ type: 'dahai', actor: 1, pai: '3m', tsumogiri: true });
+onEvent({ type: 'daiminkan', actor: 2, target: 1, pai: '3m',
+  consumed: ['3m', '3m', '3m'] });
+assert(cb.textContent === 'カン' && cb.style.display === 'block',
+  'G2: daiminkan should shout カン, got "' + cb.textContent + '"');
+// The win presentation has priority: a call during it is not shown.
+onEvent({ type: 'hora_detail', actor: 2, han: 2, fu: 30, yakuman: 0,
+  tehai: ['1m','2m','3m','4p','5p','6p','7s','8s','9s','2s','3s'],
+  pai: '4s' });
+onEvent({ type: 'hora', actor: 2, target: 1, pai: '4s',
+  deltas: [0, -8000, 8000] });
+onEvent({ type: 'hora_scores', scores: [35000, 27000, 43000] });
+assert($id('banner').style.display === 'block',
+  'G2: win banner should be up before the priority check');
+onEvent({ type: 'pon', actor: 0, target: 1, pai: '4s',
+  consumed: ['4s', '4s'] });
+assert(cb.style.display !== 'block',
+  'G2: a call banner must not cover the win presentation');
+
+// G3: drawn-tile separation and the discard's origin.
+S = freshKyoku(); S.me = 0;
+startKyoku(HAND13);
+onEvent({ type: 'tsumo', actor: 1, pai: '?' });
+(function () {
+  const kids = $id('handR').children;
+  assert(kids.length === 14,
+    'G3: right hand should show 14 backs after its tsumo, got ' + kids.length);
+  assert(kids[13].classList.contains('drawn-out'),
+    'G3: the last back should be the separated drawn tile');
+  assert(!kids[12].classList.contains('drawn-out'),
+    'G3: only the drawn tile is separated');
+})();
+onEvent({ type: 'dahai', actor: 1, pai: '6s', tsumogiri: true });
+assert(lastFlight && lastFlight.origin === 'drawn' && lastFlight.actor === 1,
+  'G3: an opponent tsumogiri should leave from the drawn tile, got ' +
+  JSON.stringify(lastFlight));
+(function () {
+  const kids = $id('handR').children;
+  assert(kids.length === 13 &&
+    !kids.some((k) => k.classList.contains('drawn-out')),
+    'G3: the separation should be gone after the discard');
+})();
+onEvent({ type: 'tsumo', actor: 1, pai: '?' });
+onEvent({ type: 'dahai', actor: 1, pai: '2m', tsumogiri: false });
+assert(lastFlight && lastFlight.origin === 'hand',
+  'G3: an opponent tedashi should leave from inside the hand, got ' +
+  JSON.stringify(lastFlight));
+(function () {
+  // No layout in the stub -> no flight; the pond tile pops once.
+  const cells = $id('pondR').children;
+  const t = cells[cells.length - 1].children[0];
+  assert(t.classList.contains('discard-anim'),
+    'G3: the newest pond tile should carry the one-shot pop');
+  render();
+  const t2 = $id('pondR').children[cells.length - 1].children[0];
+  assert(!t2.classList.contains('discard-anim'),
+    'G3: the pop must not replay on a later render');
+})();
+// My own hand: the drawn tile sits separated at the right end.
+S = freshKyoku(); S.me = 0;
+startKyoku(HAND13);
+onEvent({ type: 'tsumo', actor: 0, pai: '5s' });
+(function () {
+  const kids = $id('hand0').children;
+  assert(kids[kids.length - 1].classList.contains('drawn'),
+    'G3: my drawn tile should sit separated at the right end');
+})();
+onEvent({ type: 'dahai', actor: 0, pai: '5s', tsumogiri: true });
+assert(lastFlight && lastFlight.origin === 'drawn' && lastFlight.actor === 0,
+  'G3: my tsumogiri should leave from the drawn tile, got ' +
+  JSON.stringify(lastFlight));
+onEvent({ type: 'tsumo', actor: 0, pai: '9p' });
+onEvent({ type: 'dahai', actor: 0, pai: 'E', tsumogiri: false });
+assert(lastFlight && lastFlight.origin === 'hand',
+  'G3: my tedashi should leave from the hand tile position, got ' +
+  JSON.stringify(lastFlight));
+(function () {
+  const kids = $id('hand0').children;
+  assert(kids.length === 13 &&
+    !kids.some((k) => k.classList.contains('drawn')),
+    'G3: after tedashi the drawn tile should merge into the sorted hand');
 })();
 
 JSON.stringify(failures);

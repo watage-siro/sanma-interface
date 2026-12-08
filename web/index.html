@@ -74,6 +74,12 @@
   }
   .cscore .wind { font-weight: 700; }
   .cscore.dealer { background: #6b5510; border-color: #d4af37; }
+  /* Whose turn it is: the glow goes on the score CHIP, never on
+     the tiles themselves (no hand highlights, by request). */
+  .cscore.turn {
+    border-color: #ffe08a; color: #fff;
+    box-shadow: 0 0 0 .45cqw #ffd75e, 0 0 2.4cqw .5cqw rgba(255, 215, 94, .55);
+  }
   .cscore .stickicon { width: 3.12cqw; height: .63cqw; }
   .cscore.bottom { left: 50%; top: calc(100% + 2.6cqw); transform: translate(-50%, -50%); }
   .cscore.right { left: calc(100% + 2.6cqw); top: 50%; transform: translate(-50%, -50%) rotate(-90deg); }
@@ -128,6 +134,15 @@
   .pond .tile.tsumogiri img { filter: grayscale(.9) brightness(.82); }
   .pond .tile.tsumogiri { background: #c9c9c2; }
   .pond .tile.latest { outline: .45cqw solid #e53e3e; outline-offset: -.2cqw; }
+  /* One-shot pop for the tile that was just discarded (about
+     2-3 frames). Animates the standalone `scale` property so it
+     composes with the tiles' rotation transforms instead of
+     clobbering them. Applied once per discard (see renderPonds). */
+  .pond .tile.discard-anim { animation: discard-pop .16s ease-out; position: relative; z-index: 2; }
+  @keyframes discard-pop {
+    0% { scale: 1.45; }
+    100% { scale: 1; }
+  }
 
   /* hands */
   .hand { position: absolute; display: flex; align-items: flex-end; }
@@ -136,6 +151,19 @@
     flex-direction: row; gap: .28cqw;
   }
   .hand.self .drawn { margin-left: 2cqw; }
+  /* An opponent's just-drawn tile sits separated at the end of
+     their column (their own right end): the top of the column
+     for the right seat, the bottom for the left seat. A
+     tsumogiri visibly leaves from there; a tedashi leaves from
+     inside the column and the separated tile then merges in. */
+  .hand.right .sidewrap.drawn-out { transform: translateY(-1.5cqw); }
+  .hand.left .sidewrap.drawn-out { transform: translateY(1.5cqw); }
+  /* Discard flight clone (hand -> pond), spawned by runFlight:
+     a ~160ms hop so the discard's origin stays readable. */
+  .tile.flight {
+    position: absolute; z-index: 20; pointer-events: none; margin: 0;
+    transition: transform .16s ease-out;
+  }
   .hand .tile { touch-action: manipulation; }
   /* No glow / frame highlights on the hand, ever (by request):
      the only feedback is motion -- a hovered tile rises a little
@@ -191,6 +219,24 @@
     display: none; flex-direction: column; align-items: center; justify-content: center;
     gap: 2.4cqw; font-size: 4cqw;
   }
+  /* Pon / kan shout banner: big text, pops in and fades out.
+     Sits below the win banner (z 30) so a win/draw presentation
+     always wins the screen. */
+  .callbanner {
+    position: absolute; left: 50%; top: 27%; transform: translate(-50%, -50%);
+    font-size: 12cqw; font-weight: 900; letter-spacing: .06em;
+    color: #ffd75e; -webkit-text-stroke: .35cqw #5b3a00;
+    text-shadow: 0 .6cqw 2.4cqw rgba(0,0,0,.65);
+    display: none; z-index: 25; pointer-events: none; white-space: nowrap;
+  }
+  .callbanner.pop { animation: call-pop .95s ease-out forwards; }
+  @keyframes call-pop {
+    0% { opacity: 0; scale: .55; }
+    14% { opacity: 1; scale: 1.1; }
+    24% { scale: 1; }
+    78% { opacity: 1; }
+    100% { opacity: 0; scale: 1; }
+  }
   .final h2 { font-size: 5.4cqw; }
   .final table { border-collapse: collapse; }
   .final td, .final th { padding: .8cqw 2.4cqw; text-align: right; }
@@ -238,6 +284,7 @@
   <div class="hand left" id="handL"></div>
   <div class="hand right" id="handR"></div>
   <div class="hand self" id="hand0"></div>
+  <div class="callbanner" id="callBanner"></div>
   <div class="banner" id="banner"></div>
   <div class="final" id="final"></div>
 </div>
@@ -298,6 +345,7 @@ function freshKyoku() {
     melds: [[], [], []], rivers: [[], [], []], nuki: [0, 0, 0],
     riichi: [false, false, false], pendingReach: -1, lastRiver: null,
     pendingWin: null, winInfo: {}, reveal: {}, revealPai: {},
+    turn: -1, discardAnim: null, drawnOut: [false, false, false],
   };
 }
 function seatName(p) {
@@ -325,6 +373,72 @@ function removeFromMyTiles(names) {
   S.myHand = pool;
 }
 
+/* ================= discard flight ================= */
+// Set by the dahai handler: where the discard visibly comes
+// from. lastFlight records the origin for every discard
+// ('drawn' = the separated tsumo tile at the hand's right end,
+// 'hand' = a tile from inside the hand); pendingFlight carries
+// the source rect into the post-render flight when layout info
+// is available.
+let pendingFlight = null, lastFlight = null;
+
+function captureFlightSource(e) {
+  let el = null, origin = null;
+  if (e.actor === S.me) {
+    const kids = $('hand0').children;
+    if (!kids.length) return null;
+    if (e.tsumogiri) {
+      el = kids[kids.length - 1]; origin = 'drawn';
+    } else {
+      origin = 'hand';
+      for (let i = 0; i < kids.length; i++) {
+        const img = kids[i].children[0];
+        if (img && img.alt === e.pai && !kids[i].classList.contains('drawn')) {
+          el = kids[i]; break;
+        }
+      }
+      if (!el) el = kids[kids.length - 1];
+    }
+  } else {
+    const box = relSeat(e.actor) === 'R' ? $('handR') : $('handL');
+    const kids = box.children;
+    if (!kids.length) return null;
+    if (e.tsumogiri) { el = kids[kids.length - 1]; origin = 'drawn'; }
+    else { el = kids[Math.floor(kids.length / 2)]; origin = 'hand'; }
+  }
+  const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+  return { el, origin, rect };
+}
+
+// Flies a clone of the discarded tile from its hand position to
+// its pond cell (~160ms). Runs after render(), so the pond tile
+// is already in place underneath; the clone just makes the
+// origin readable and is then removed.
+function runFlight(pf) {
+  const pondEl = { self: $('pond0'), R: $('pondR'), L: $('pondL') }[relSeat(pf.actor)];
+  const cell = pondEl && pondEl.children[pf.idx];
+  const target = cell && cell.children[0];
+  const table = $('table');
+  if (!target || !target.getBoundingClientRect || !table.getBoundingClientRect)
+    return;
+  const tr = table.getBoundingClientRect();
+  const sr = pf.rect, tg = target.getBoundingClientRect();
+  const clone = tileEl(pf.name, 'sz-pond', 'flight');
+  if (target.classList.contains('rot-r')) clone.classList.add('rot-r');
+  if (target.classList.contains('rot-l')) clone.classList.add('rot-l');
+  clone.style.width = tg.width + 'px';
+  clone.style.height = tg.height + 'px';
+  clone.style.left = (sr.left - tr.left + (sr.width - tg.width) / 2) + 'px';
+  clone.style.top = (sr.top - tr.top + (sr.height - tg.height) / 2) + 'px';
+  table.appendChild(clone);
+  const dx = tg.left - sr.left - (sr.width - tg.width) / 2;
+  const dy = tg.top - sr.top - (sr.height - tg.height) / 2;
+  requestAnimationFrame(() => {
+    clone.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+  });
+  setTimeout(() => { clone.remove(); }, 280);
+}
+
 // Applies one mjai event. Returns how long (ms) the message pump
 // should dwell before processing the next message -- used to hold
 // the win / draw presentation on screen (see finishWin).
@@ -341,21 +455,36 @@ function onEvent(e) {
       S.dora = [e.dora_marker];
       S.myHand = sortHand(e.tehai[S.me].slice());
       S.counts = [13, 13, 13];
-      hideBanner(); hideFinal();
+      S.turn = e.oya;
+      hideBanner(); hideCallBanner(); hideFinal();
       setStatus('対局中…');
       break;
     }
     case 'tsumo':
       S.remaining--;
+      S.turn = e.actor;
       if (e.actor === S.me) S.myDrawn = e.pai;
-      else S.counts[e.actor]++;
+      else { S.counts[e.actor]++; S.drawnOut[e.actor] = true; }
       break;
     case 'reach':
+      S.turn = e.actor;
       S.pendingReach = e.actor;
       S.scores[e.actor] -= 1000;
       S.kyotaku++;
       break;
     case 'dahai': {
+      // Capture the discard's origin BEFORE the render replaces
+      // the hand: tsumogiri leaves from the separated drawn tile
+      // at the hand's right end, tedashi from the tile's own
+      // position inside the hand. The flight (or, without layout
+      // info, a one-shot pop on the pond tile) shows that origin.
+      const fl = captureFlightSource(e);
+      lastFlight = { actor: e.actor, pai: e.pai, tsumogiri: !!e.tsumogiri,
+                     origin: fl ? fl.origin : null };
+      pendingFlight = fl && fl.rect
+        ? { actor: e.actor, name: e.pai, rect: fl.rect } : null;
+      S.turn = e.actor;
+      S.drawnOut[e.actor] = false;
       const isDecl = S.pendingReach === e.actor;
       if (isDecl) {
         S.riichi[e.actor] = true; S.pendingReach = -1;
@@ -364,6 +493,8 @@ function onEvent(e) {
       }
       S.rivers[e.actor].push({ pai: e.pai, tsumogiri: !!e.tsumogiri, riichi: isDecl });
       S.lastRiver = { seat: e.actor, idx: S.rivers[e.actor].length - 1 };
+      if (pendingFlight) pendingFlight.idx = S.lastRiver.idx;
+      else S.discardAnim = { seat: e.actor, idx: S.lastRiver.idx, applied: false };
       if (e.actor === S.me) {
         if (e.tsumogiri) S.myDrawn = null;
         else {
@@ -375,6 +506,8 @@ function onEvent(e) {
     }
     case 'pon':
     case 'daiminkan': {
+      S.turn = e.actor;
+      showCall(e.type === 'pon' ? 'ポン' : 'カン');
       S.melds[e.actor].push({
         kind: e.type, from: e.target, called: e.pai,
         tiles: [e.pai].concat(e.consumed),
@@ -387,11 +520,17 @@ function onEvent(e) {
       break;
     }
     case 'ankan':
+      S.turn = e.actor;
+      S.drawnOut[e.actor] = false;
+      showCall('カン');
       S.melds[e.actor].push({ kind: 'ankan', from: -1, called: null, tiles: e.consumed.slice() });
       if (e.actor === S.me) removeFromMyTiles(e.consumed);
       else S.counts[e.actor] -= 4;
       break;
     case 'kakan': {
+      S.turn = e.actor;
+      S.drawnOut[e.actor] = false;
+      showCall('カン');
       const t = tileType(e.pai);
       const m = S.melds[e.actor].find((x) => x.kind === 'pon' && tileType(x.called) === t);
       if (m) { m.kind = 'kakan'; m.tiles = e.consumed.slice(); }
@@ -406,6 +545,7 @@ function onEvent(e) {
       break;
     }
     case 'nukidora':
+      S.drawnOut[e.actor] = false;
       S.nuki[e.actor]++;
       if (e.actor === S.me) removeFromMyTiles(['N']);
       else S.counts[e.actor]--;
@@ -422,6 +562,7 @@ function onEvent(e) {
       S.revealPai[e.actor] = e.pai;
       break;
     case 'hora': {
+      S.turn = -1;
       // Collect the win(s); the presentation is finalized when the
       // settled scores arrive (hora_scores, or scores on a tsumo).
       if (!S.pendingWin)
@@ -437,6 +578,7 @@ function onEvent(e) {
       else S.scores = e.scores.slice();
       break;
     case 'ryukyoku': {
+      S.turn = -1;
       let msg = '流局';
       if (e.reason === 'nagashi mangan') {
         const pts = e.deltas ? e.deltas[e.nagashi] : 0;
@@ -456,6 +598,7 @@ function onEvent(e) {
       break;
     }
     case 'end_game':
+      S.turn = -1;
       S.scores = e.scores.slice();
       S.over = true;
       showFinal();
@@ -473,6 +616,7 @@ function onEvent(e) {
       break;
   }
   render();
+  if (pendingFlight) { runFlight(pendingFlight); pendingFlight = null; }
   return dwell;
 }
 
@@ -539,8 +683,34 @@ function setStatus(t, mine) {
   el.className = mine ? 'mine' : '';
   el.id = 'status';
 }
-function showBanner(t) { const b = $('banner'); b.textContent = t; b.style.display = 'block'; }
+function showBanner(t) {
+  hideCallBanner(); // the win / draw presentation wins the screen
+  const b = $('banner'); b.textContent = t; b.style.display = 'block';
+}
 function hideBanner() { $('banner').style.display = 'none'; }
+
+/* Pon / kan shout banner: big text that pops in and fades out
+   (~1s). All kans are just 「カン」-- daiminkan / ankan / kakan
+   are not distinguished. Suppressed while a win is being
+   presented (the win banner has priority). */
+let callTimer = null;
+function showCall(text) {
+  if (S && S.pendingWin) return;
+  if ($('banner').style.display === 'block') return;
+  const cb = $('callBanner');
+  cb.textContent = text;
+  cb.style.display = 'block';
+  cb.classList.remove('pop');
+  void cb.offsetWidth; // restart the pop animation
+  cb.classList.add('pop');
+  if (callTimer) clearTimeout(callTimer);
+  callTimer = setTimeout(hideCallBanner, 980);
+}
+function hideCallBanner() {
+  const cb = $('callBanner');
+  if (cb) { cb.style.display = 'none'; cb.classList.remove('pop'); }
+  if (callTimer) { clearTimeout(callTimer); callTimer = null; }
+}
 function hideFinal() { $('final').style.display = 'none'; }
 
 function render() {
@@ -565,6 +735,7 @@ function renderCenter() {
     const chip = document.createElement('div');
     chip.className = 'cscore ' + (rel === 'self' ? 'bottom' : rel === 'R' ? 'right' : 'left');
     if (p === S.dealer) chip.classList.add('dealer');
+    if (p === S.turn) chip.classList.add('turn');
     const w = document.createElement('span');
     w.className = 'wind';
     w.textContent = { E: '東', S: '南', W: '西' }[windOf(p)];
@@ -609,6 +780,13 @@ function renderPonds() {
       let cls = '';
       if (r.tsumogiri) cls += ' tsumogiri';
       if (S.lastRiver && S.lastRiver.seat === p && S.lastRiver.idx === ix) cls += ' latest';
+      // One-shot pop on the just-discarded tile, only when no
+      // flight could run (no layout info): applied exactly once.
+      if (S.discardAnim && !S.discardAnim.applied &&
+          S.discardAnim.seat === p && S.discardAnim.idx === ix) {
+        cls += ' discard-anim';
+        S.discardAnim.applied = true;
+      }
       // A riichi declaration tile is laid sideways against its
       // river's direction, top pointing to the declarer's own left
       // (the log viewer's convention): self -> screen left, right
@@ -690,8 +868,18 @@ function renderHands() {
       if (S.revealPai[p])
         box.appendChild(sideTileEl(S.revealPai[p], 'sz-side', rel));
     } else {
-      for (let i = 0; i < S.counts[p]; i++)
+      // Face-down backs by count; a just-drawn tile is shown
+      // separated at the end of the column (the seat's own right
+      // end), like the player's own drawn tile.
+      const n = S.counts[p];
+      const sep = S.drawnOut[p] && n > 0;
+      for (let i = 0; i < (sep ? n - 1 : n); i++)
         box.appendChild(sideTileEl('?', 'sz-side', rel));
+      if (sep) {
+        const w = sideTileEl('?', 'sz-side', rel);
+        w.classList.add('drawn-out');
+        box.appendChild(w);
+      }
     }
   }
 }
@@ -960,6 +1148,17 @@ function onRequest(req) {
   currentReq = req;
   riichiArmed = false;
   selIdx = -1;
+  // The turn glow follows decision windows too: a draw request
+  // is my turn; a response window still belongs to the player
+  // whose action is being answered.
+  if (S) {
+    if (req.kind === 'draw') S.turn = S.me;
+    else {
+      const ctx0 = req.context || {};
+      const ap = ctx0.discarder !== undefined ? ctx0.discarder : ctx0.actor;
+      if (ap !== undefined) S.turn = ap;
+    }
+  }
   if (maybeAutoAct()) return; // consumed by an auto-play setting
   const bar = $('actions');
   bar.innerHTML = '';
