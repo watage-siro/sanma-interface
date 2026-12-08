@@ -39,6 +39,14 @@
 //      so the next tsumo is only processed once the motion has
 //      finished. H runs with stubbed layout rects (A-G run
 //      without, which is what exercises the pop fallback).
+//   I. Tile <img> nodes are recycled across renders (a fresh
+//      <img> re-decodes its SVG and flashes white on the real
+//      device): after the pool is warm, a sequence of events
+//      that re-renders hands, ponds and melds must not create
+//      a single new <img>. And the meld called tile sits in a
+//      footprint wrap (a kakan wrap stacks the added tile in
+//      its own slot), so meld groups cannot paint over each
+//      other.
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -397,6 +405,8 @@ actBtn('ツモ').click();
 lastSent();
 
 /* ---- F: tile backs use the set's Back.svg; side-seat layout ---- */
+// (geometry of the meld stacks is verified separately by an
+// analytic rect check over the CSS values)
 S = freshKyoku(); S.me = 0;
 startKyoku(HAND13);
 // dora panel: 1 indicator + 4 face-down slots, all backs = Back.svg
@@ -574,6 +584,70 @@ assert(lastFlight && lastFlight.origin === 'hand',
     'G3: after tedashi the drawn tile should merge into the sorted hand');
 })();
 
+/* ---- I: img recycling (no white flash); meld footprint wrap ---- */
+(function () {
+  // Count <img> creations from here on: once the pool is warm,
+  // re-rendering must not create any new tile image nodes.
+  const origCE = document.createElement;
+  let imgCreations = 0;
+  document.createElement = (tag) => {
+    if (tag === 'img') imgCreations++;
+    return origCE(tag);
+  };
+  S = freshKyoku(); S.me = 0;
+  startKyoku(HAND13); // warms the pool; not measured
+  imgCreations = 0;
+  onEvent({ type: 'tsumo', actor: 1, pai: '?' });
+  onEvent({ type: 'dahai', actor: 1, pai: '6s', tsumogiri: true });
+  onEvent({ type: 'tsumo', actor: 2, pai: '?' });
+  onEvent({ type: 'dahai', actor: 2, pai: '9p', tsumogiri: false });
+  onEvent({ type: 'tsumo', actor: 0, pai: '5s' });
+  onEvent({ type: 'dahai', actor: 0, pai: '5s', tsumogiri: true });
+  onEvent({ type: 'ankan', actor: 1, consumed: ['3p', '3p', '3p', '3p'] });
+  onEvent({ type: 'nukidora', actor: 2 });
+  render();
+  assert(imgCreations === 0,
+    'I1: re-rendering hands/ponds/melds must not create new tile ' +
+    '<img> nodes (a fresh one re-decodes and flashes white), created ' +
+    imgCreations);
+  document.createElement = origCE;
+})();
+// A pon's called tile sits in a called-wrap; after a kakan the
+// wrap carries the kakan class and holds both stacked tiles.
+S = freshKyoku(); S.me = 0;
+startKyoku(HAND13);
+onEvent({ type: 'tsumo', actor: 2, pai: '?' });
+onEvent({ type: 'dahai', actor: 2, pai: '5s', tsumogiri: true });
+onEvent({ type: 'pon', actor: 1, target: 2, pai: '5s',
+  consumed: ['5s', '5s'] });
+function findWrap(box) {
+  let wrap = null;
+  const walk = (el) => {
+    if (el._classes && el._classes.has('called-wrap')) wrap = el;
+    for (const c of el.children) walk(c);
+  };
+  walk(box);
+  return wrap;
+}
+let wrapI = findWrap($id('meldsR'));
+assert(!!wrapI, 'I2: a pon should render its called tile in a called-wrap');
+assert(wrapI && !wrapI.classList.contains('kakan'),
+  'I2: a plain pon wrap must not be a kakan wrap');
+onEvent({ type: 'kakan', actor: 1, pai: '5s',
+  consumed: ['5s', '5s', '5s', '5s'] });
+wrapI = findWrap($id('meldsR'));
+assert(wrapI && wrapI.classList.contains('kakan'),
+  'I2: after kakan the wrap should carry the kakan class');
+const wrapTiles = wrapI ? wrapI.children
+  .filter((c) => c._classes && c._classes.has('tile')) : [];
+assert(wrapTiles.length === 2 &&
+  wrapTiles.some((t) => t.classList.contains('called')) &&
+  wrapTiles.some((t) => t.classList.contains('added')),
+  'I2: a kakan wrap should hold the called tile and the added tile');
+assert(wrapTiles.every((t) => String(t.style.transform || '')
+    .includes('rotate(')),
+  'I2: both stacked tiles should carry the sideways rotation');
+
 JSON.stringify(failures);
 `;
 
@@ -742,14 +816,24 @@ if (html.includes('reach-ok'))
   failures.push('C: reach-ok styling/logic still present in index.html');
 
 // F (CSS/file side): the '?' placeholder is gone -- backs come
-// from the tile set's own Back.svg, and the pond tiles are the
-// enlarged 4.5x6 size.
+// from the tile set's own Back.svg, and the pond tiles are
+// 4.05x5.4cqw (90% of the earlier enlarged 4.5x6 size).
 if (html.includes('Blank.svg'))
   failures.push('F: Blank.svg placeholder still referenced in index.html');
 if (!html.includes("return 'Back.svg'"))
   failures.push('F: tileFile should map ? to Back.svg');
-if (!/\.sz-pond\s*\{\s*width: 4\.5cqw; height: 6cqw;/.test(html))
-  failures.push('F: pond tile size should be 4.5x6cqw');
+if (!/\.sz-pond\s*\{\s*width: 4\.05cqw; height: 5\.4cqw;/.test(html))
+  failures.push('F: pond tile size should be 4.05x5.4cqw');
+
+// I (source side): tile images come from the recycling pool,
+// and the meld called tile's wrap reserves its sideways
+// footprint (kakan: two footprints tall).
+if (!html.includes('imgPool') || !html.includes('harvestImgs'))
+  failures.push('I1: tile images should be recycled via the img pool');
+if (!/\.meld \.called-wrap\s*\{[^}]*width: 5\.4cqw; height: 4\.05cqw;/.test(html))
+  failures.push('I2: called-wrap should reserve the sideways footprint 5.4x4.05cqw');
+if (!/\.meld \.called-wrap\.kakan\s*\{\s*height: 8\.1cqw;/.test(html))
+  failures.push('I2: kakan wrap should be two footprints tall (8.1cqw)');
 
 // H (source side): riichi goes through the same shout banner as
 // pon / kan, and the flight transform composes its rotation

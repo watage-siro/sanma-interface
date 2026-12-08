@@ -45,11 +45,16 @@
   /* Tile back: the FluffyStuff set's own Back.svg (solid red
      back), drawn full-bleed so the whole tile reads as a back. */
   .tile.back img { width: 100%; height: 100%; }
-  .sz-hand { width: 6cqw; height: 8cqw; }
-  .sz-side { width: 5cqw; height: 6.67cqw; }
-  .sz-pond { width: 4.5cqw; height: 6cqw; }
-  .sz-meld { width: 4.5cqw; height: 6cqw; }
-  .sz-dora { width: 4.5cqw; height: 6cqw; }
+  /* All tile sizes are 90% of the previous round (hand 6x8,
+     side 5x6.67, pond/meld/dora 4.5x6) -- same ratios, just a
+     touch smaller overall. Layout values coupled to the tile
+     sizes (pond grids, .sidewrap, meld stack geometry) are
+     recomputed from these. */
+  .sz-hand { width: 5.4cqw; height: 7.2cqw; }
+  .sz-side { width: 4.5cqw; height: 6cqw; }
+  .sz-pond { width: 4.05cqw; height: 5.4cqw; }
+  .sz-meld { width: 4.05cqw; height: 5.4cqw; }
+  .sz-dora { width: 4.05cqw; height: 5.4cqw; }
   .rot-r { transform: rotate(-90deg); }  /* right seat: top faces left  */
   .rot-l { transform: rotate(90deg); }   /* left seat:  top faces right */
 
@@ -118,17 +123,17 @@
      below the bottom score chip. */
   .pond.self {
     left: 50%; top: 57.6cqw; transform: translateX(-50%);
-    grid-template-columns: repeat(6, 4.5cqw); grid-template-rows: repeat(5, 6cqw);
+    grid-template-columns: repeat(6, 4.05cqw); grid-template-rows: repeat(5, 5.4cqw);
     gap: .3cqw;
   }
   .pond.right {
-    left: 67.85cqw; top: 28cqw;
-    grid-template-columns: repeat(4, 6cqw); grid-template-rows: repeat(6, 4.5cqw);
+    left: 67.85cqw; top: 29.3cqw;
+    grid-template-columns: repeat(4, 5.4cqw); grid-template-rows: repeat(6, 4.05cqw);
     gap: .2cqw;
   }
   .pond.left {
-    left: 7.55cqw; top: 28cqw;
-    grid-template-columns: repeat(4, 6cqw); grid-template-rows: repeat(6, 4.5cqw);
+    left: 9.75cqw; top: 29.3cqw;
+    grid-template-columns: repeat(4, 5.4cqw); grid-template-rows: repeat(6, 4.05cqw);
     gap: .2cqw;
   }
   .pond .tile.tsumogiri img { filter: grayscale(.9) brightness(.82); }
@@ -182,30 +187,53 @@
     left: .6cqw; top: 46%; transform: translateY(-50%);
     flex-direction: column; gap: .28cqw; align-items: center;
   }
-  .sidewrap { width: 6.67cqw; height: 5cqw; position: relative; flex: none; }
-  .sidewrap .tile { position: absolute; left: 50%; top: 50%; margin: -3.335cqw 0 0 -2.5cqw; }
+  .sidewrap { width: 6cqw; height: 4.5cqw; position: relative; flex: none; }
+  .sidewrap .tile { position: absolute; left: 50%; top: 50%; margin: -3cqw 0 0 -2.25cqw; }
 
   /* melds + nukidora */
   .melds { position: absolute; display: flex; gap: 1.6cqw; }
   .melds.self { right: 8cqw; bottom: 10.5cqw; flex-direction: row; }
-  /* Side meld stacks sit in a column just inside the side hand:
-     every group is centred on the same vertical line, so a
-     rotated group's visual box is always the same 6cqw-wide
-     strip -- it can only ever reach the pond's last (19th+)
-     discard column, never the early discards. */
-  .melds.right { right: 1.13cqw; top: 6.6cqw; width: 18.54cqw; }
-  .melds.left { left: 1.13cqw; top: 6.6cqw; width: 18.54cqw; }
+  /* Side meld stacks sit in a column just inside the side hand.
+     The grp spans the container's full width (18.1cqw = the
+     widest possible group, a daiminkan) and centres every group
+     on the same vertical line, so a rotated group's visual strip
+     (5.4cqw wide, 8.1 for a kakan) stays on that line no matter
+     how narrow the actual groups are -- previously the grp
+     shrank to its widest group, the strip drifted sideways with
+     the contents, and on the left seat it slid over the hand
+     backs. Placed so the strip clears the hand column and can
+     only ever reach the pond's last (19th+) discard column,
+     never the early discards. */
+  .melds.right { right: 2.2cqw; top: 6.6cqw; width: 18.1cqw; }
+  .melds.left { left: 2.05cqw; top: 6.6cqw; width: 18.1cqw; }
   .meld { display: flex; gap: .18cqw; align-items: flex-end; position: relative; }
-  .meld .called-wrap { position: relative; }
-  .meld .added {
-    position: absolute; left: 0; top: 0; transform: translateY(-92%) rotate(90deg);
+  /* The called tile lies sideways, so its layout box IS its
+     rotated footprint (5.4 wide x 4.05 tall): the tile inside is
+     centred absolutely, so it can never spill over its
+     neighbours (a bare rotated tile in a 4.05-wide slot paints
+     0.675cqw over each neighbour). A kakan wrap is two sideways
+     footprints tall -- the added tile stacked on the called
+     one -- so the group itself (and, for side seats, the rotated
+     strip) grows by exactly that much, instead of the added
+     tile poking out of the group into the next one. */
+  .meld .called-wrap {
+    position: relative; flex: none; width: 5.4cqw; height: 4.05cqw;
   }
+  .meld .called-wrap.kakan { height: 8.1cqw; }
+  .meld .called-wrap .tile {
+    position: absolute; left: 50%; top: 50%; margin: -2.7cqw 0 0 -2.025cqw;
+  }
+  .meld .called-wrap.kakan .tile.called { top: 75%; }
+  .meld .called-wrap.kakan .tile.added { top: 25%; }
   .nuki { display: flex; gap: .18cqw; }
   .melds .grp { display: flex; flex-direction: column; gap: .6cqw; align-items: flex-end; }
   /* side-seat meld groups are rotated 90deg, so their visual length
-     is the group width, not the layout height: space the stack by
-     that much or consecutive groups would visually overlap */
-  .melds.right .grp, .melds.left .grp { gap: 12.9cqw; align-items: center; }
+     is the group width, not the layout height: the stack pitch
+     (layout height 5.4 + gap 12.9 = 18.3) must clear the widest
+     group's rotated span (a daiminkan is 18.09cqw long) */
+  .melds.right .grp, .melds.left .grp {
+    width: 100%; gap: 12.9cqw; align-items: center;
+  }
 
   /* banner + final */
   .banner {
@@ -316,14 +344,72 @@ function sortHand(arr) {
     return (a.endsWith('r') ? 0 : 1) - (b.endsWith('r') ? 0 : 1); // red first
   });
 }
+/* ================= tile image pool ================= */
+// Every render rebuilds the tile divs from scratch, and a
+// freshly created <img> for an SVG re-loads / re-decodes even
+// when the file sits in the HTTP cache -- on the tablet that
+// showed up as the whole hand flashing white (the tiles' pale
+// background) on every single update. So tile images are
+// pooled: before a render wipes the board, the tile <img> nodes
+// are harvested into a per-file pool, and tileEl reuses a pooled
+// node -- already loaded and decoded -- instead of creating
+// one. The pool is seeded up front with a few copies of every
+// tile, which doubles as a preload of the whole set.
+const imgPool = new Map(); // file -> [img, ...]
+function poolImg(img) {
+  if (!img || !img._tsrc) return;
+  const a = imgPool.get(img._tsrc);
+  if (a) a.push(img); else imgPool.set(img._tsrc, [img]);
+}
+function harvestImgs(root) {
+  if (!root || !root.children) return;
+  const stack = Array.from(root.children);
+  while (stack.length) {
+    const n = stack.pop();
+    if (!n) continue;
+    if (n.tagName && String(n.tagName).toLowerCase() === 'img') poolImg(n);
+    else if (n.children) for (const c of n.children) stack.push(c);
+  }
+}
+let imgPoolSeeded = false;
+function seedImgPool() {
+  if (imgPoolSeeded) return;
+  imgPoolSeeded = true;
+  const mk = (file, copies) => {
+    for (let i = 0; i < copies; i++) {
+      const img = document.createElement('img');
+      img.src = 'tiles/' + file;
+      img._tsrc = file;
+      poolImg(img);
+    }
+  };
+  for (const s of ['Man', 'Pin', 'Sou'])
+    for (let n = 1; n <= 9; n++) mk(s + n + '.svg', 3);
+  mk('Pin5-Dora.svg', 3); mk('Sou5-Dora.svg', 3);
+  for (const f of ['Ton.svg', 'Nan.svg', 'Shaa.svg', 'Pei.svg',
+                   'Haku.svg', 'Hatsu.svg', 'Chun.svg']) mk(f, 3);
+  mk('Back.svg', 40); // two opponent hands + dora slots + ankans
+}
+function takeImg(name) {
+  seedImgPool();
+  const file = tileFile(name);
+  const a = imgPool.get(file);
+  if (a && a.length) {
+    const img = a.pop();
+    img.alt = name;
+    return img;
+  }
+  const img = document.createElement('img');
+  img.src = 'tiles/' + file;
+  img._tsrc = file;
+  img.alt = name;
+  return img;
+}
 function tileEl(name, sizeCls, extraCls) {
   const d = document.createElement('div');
   d.className = 'tile ' + sizeCls + (extraCls ? ' ' + extraCls : '');
   if (name === '?') d.classList.add('back');
-  const img = document.createElement('img');
-  img.src = 'tiles/' + tileFile(name);
-  img.alt = name;
-  d.appendChild(img);
+  d.appendChild(takeImg(name));
   return d;
 }
 /* side-seat wrapper: tile rotated so its top faces the table centre */
@@ -478,7 +564,7 @@ function runFlight(pf) {
   requestAnimationFrame(() => {
     clone.style.transform = flightTransform(tcx - scx, tcy - scy, rot);
   });
-  setTimeout(() => { clone.remove(); }, 280);
+  setTimeout(() => { harvestImgs(clone); clone.remove(); }, 280);
 }
 
 // Applies one mjai event. Returns how long (ms) the message pump
@@ -761,6 +847,14 @@ function hideFinal() { $('final').style.display = 'none'; }
 
 function render() {
   if (!S) return;
+  // Recycle the tile images before the sub-renders wipe their
+  // containers (see the pool note at tileEl): reused <img>
+  // nodes stay loaded and decoded, so nothing flashes white
+  // on a redraw.
+  for (const id of ['doraPanel', 'pond0', 'pondR', 'pondL',
+                    'hand0', 'handR', 'handL',
+                    'melds0', 'meldsR', 'meldsL'])
+    harvestImgs($(id));
   renderCenter(); renderDora(); renderPonds(); renderHands(); renderMelds();
 }
 
@@ -951,13 +1045,20 @@ function meldGroupEl(m, rel) {
   }
   for (const it of items) {
     if (it.called) {
+      // The wrap's layout box is the sideways tile's real
+      // footprint (see the .called-wrap CSS): the tile is
+      // centred inside it, and a kakan's added tile gets its
+      // own stacked slot in the same wrap, rotated the same
+      // way as the called tile it sits on.
       const wrap = document.createElement('div');
-      wrap.className = 'called-wrap';
-      const t = tileEl(it.name, 'sz-meld');
-      t.style.transform = it.fromKamicha ? 'rotate(-90deg)' : 'rotate(90deg)';
+      wrap.className = 'called-wrap' + (it.added ? ' kakan' : '');
+      const rot = it.fromKamicha ? 'rotate(-90deg)' : 'rotate(90deg)';
+      const t = tileEl(it.name, 'sz-meld', 'called');
+      t.style.transform = rot;
       wrap.appendChild(t);
       if (it.added) {
         const a = tileEl(it.added, 'sz-meld', 'added');
+        a.style.transform = rot;
         wrap.appendChild(a);
       }
       g.appendChild(wrap);
