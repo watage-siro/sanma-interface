@@ -4,6 +4,7 @@
 //
 //   g++ -std=c++17 -I<sanma>/engine -I<sanma>/sim -I<sanma>/third_party
 //       -Iwasm <sanma>/engine/shanten.cpp <sanma>/engine/score.cpp
+//       <sanma>/engine/ev.cpp
 //       wasm/human_player.cpp test/test_options.cpp -o build/test_options
 //
 // Scenarios:
@@ -12,6 +13,10 @@
 //     right engine actions.
 //  2. Tenpai hand facing its winning tile: ron is offered and maps.
 //  3. Facing a useless tile: auto-pass WITHOUT asking the UI.
+//  4. Regression: tenpai AFTER nukidora (nuki >= 1) must still
+//     offer riichi -- nukidora keeps the hand menzen (engine
+//     legalDrawAction has no nuki condition). A previous version
+//     required nuki == 0 and barred riichi for the whole kyoku.
 
 #include <cstring>
 #include <iostream>
@@ -118,6 +123,30 @@ int main() {
         json req = json::parse(g_lastRequest);
         CHECK(req["options"]["ron"] == true, "ron offered");
         CHECK(a.type == ActType::Ron, "ron answer maps to Ron action");
+    }
+
+    // ---- scenario 4: riichi still offered after nukidora ----
+    for (int nuki = 1; nuki <= 2; ++nuki) {
+        View v = baseView();
+        v.hand = tenpaiHand13();
+        v.hand.push_back({22, false}); // drew 5s
+        v.hasDrawn = true;
+        v.drawn = {22, false};
+        v.liveDraws = 5;
+        v.ownDraws = 5;
+        v.nuki[0] = nuki;
+
+        g_nextAction = R"({"action":"riichi","pai":"5s"})";
+        Action a = human.onDraw(v);
+        json req = json::parse(g_lastRequest);
+        bool riichiOffered = false;
+        for (const auto& d : req["options"]["discards"])
+            if (d["pai"] == "5s" && d["riichi"] == true) riichiOffered = true;
+        CHECK(riichiOffered,
+              "riichi offered after nukidora (nuki=" +
+                  std::to_string(nuki) + ")");
+        CHECK(a.type == ActType::Riichi && a.tileType == 22,
+              "post-nuki riichi answer maps to Riichi action");
     }
 
     // ---- scenario 3: useless tile -> silent auto-pass ----

@@ -252,9 +252,14 @@ Action HumanPlayer::onDraw(const View& v) {
         }
     }
     // Riichi-capable discard types (engine legalDrawAction Riichi).
+    // Nukidora does NOT open the hand (it is an ankan for menzen
+    // purposes), so any number of prior nukis is fine -- the engine
+    // check has no nuki condition. (An earlier version required
+    // nuki == 0 here, which silently barred riichi for the rest of
+    // the kyoku after a single nukidora.)
     std::set<int> riichiTypes;
-    if (!inRiichi && v.menzen() && v.nuki[v.self] == 0 &&
-        v.scores[v.self] >= 1000 && v.drawable >= 3) {
+    if (!inRiichi && v.menzen() && v.scores[v.self] >= 1000 &&
+        v.drawable >= 3) {
         for (int t = 0; t < kTileTypes; ++t) {
             if (hc[t] == 0) continue;
             Counts after = hc;

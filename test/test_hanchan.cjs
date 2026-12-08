@@ -52,8 +52,8 @@ function sendAction(obj) {
 function pickDrawAction(req) {
   const o = req.options;
   if (o.tsumo) return { action: 'tsumo' };
-  // Riichi before nuki: nukidora opens the hand and bars riichi,
-  // so checking riichi first exercises both paths across games.
+  // Riichi before nuki, just to exercise both paths across games
+  // (nukidora itself keeps the hand menzen and does NOT bar riichi).
   const reach = o.discards.filter((d) => d.riichi);
   if (reach.length && rnd() < 0.8)
     return { action: 'riichi', pai: reach[0].pai };

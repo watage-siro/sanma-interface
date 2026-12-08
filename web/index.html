@@ -49,7 +49,6 @@
   .sz-dora { width: 3.3cqw; height: 4.4cqw; }
   .rot-r { transform: rotate(-90deg); }  /* right seat: top faces left  */
   .rot-l { transform: rotate(90deg); }   /* left seat:  top faces right */
-  .rot-side { transform: rotate(90deg); } /* riichi declaration tile (self) */
 
   /* center panel */
   .center {
@@ -269,6 +268,7 @@ function freshKyoku() {
     myHand: [], myDrawn: null, counts: [13, 13, 13],
     melds: [[], [], []], rivers: [[], [], []], nuki: [0, 0, 0],
     riichi: [false, false, false], pendingReach: -1, lastRiver: null,
+    pendingWin: null,
   };
 }
 function seatName(p) {
@@ -296,8 +296,12 @@ function removeFromMyTiles(names) {
   S.myHand = pool;
 }
 
+// Applies one mjai event. Returns how long (ms) the message pump
+// should dwell before processing the next message -- used to hold
+// the win / draw presentation on screen (see finishWin).
 function onEvent(e) {
-  if (!S) return;
+  if (!S) return 0;
+  let dwell = 0;
   switch (e.type) {
     case 'start_kyoku': {
       const keep = { me: S.me };
@@ -324,7 +328,11 @@ function onEvent(e) {
       break;
     case 'dahai': {
       const isDecl = S.pendingReach === e.actor;
-      if (isDecl) { S.riichi[e.actor] = true; S.pendingReach = -1; }
+      if (isDecl) {
+        S.riichi[e.actor] = true; S.pendingReach = -1;
+        if (e.actor !== S.me)
+          setStatus(seatName(e.actor) + ' が立直しました');
+      }
       S.rivers[e.actor].push({ pai: e.pai, tsumogiri: !!e.tsumogiri, riichi: isDecl });
       S.lastRiver = { seat: e.actor, idx: S.rivers[e.actor].length - 1 };
       if (e.actor === S.me) {
@@ -377,26 +385,37 @@ function onEvent(e) {
       S.dora.push(e.pai);
       break;
     case 'hora': {
-      const gain = e.deltas ? e.deltas[e.actor] : 0;
-      showBanner((e.actor === e.target ? 'ツモ！' : 'ロン！') + '\n' +
-        seatName(e.actor) + ' ' + (gain >= 0 ? '+' : '') + gain);
-      if (e.scores) S.scores = e.scores.slice();
+      // Collect the win(s); the presentation is finalized when the
+      // settled scores arrive (hora_scores, or scores on a tsumo).
+      if (!S.pendingWin)
+        S.pendingWin = { prev: S.scores.slice(), wins: [] };
+      S.pendingWin.wins.push({
+        actor: e.actor, target: e.target, pai: e.pai, deltas: e.deltas,
+      });
+      if (e.scores) dwell = finishWin(e.scores.slice());
       break;
     }
     case 'hora_scores':
-      S.scores = e.scores.slice();
+      if (S.pendingWin) dwell = finishWin(e.scores.slice());
+      else S.scores = e.scores.slice();
       break;
     case 'ryukyoku': {
       let msg = '流局';
-      if (e.reason === 'nagashi mangan') msg = '流し満貫\n' + seatName(e.nagashi);
+      if (e.reason === 'nagashi mangan') {
+        const pts = e.deltas ? e.deltas[e.nagashi] : 0;
+        msg = '流し満貫\n' + seatName(e.nagashi) + ' ' + pts + '点';
+      }
       else if (e.reason === 'kyushu kyuhai') msg = '九種九牌';
       else if (e.reason === 'suukaikan') msg = '四槓散了';
       else {
         const tp = [0, 1, 2].filter((p) => e.tenpai && e.tenpai[p]).map(seatName);
         msg = '流局\n聴牌: ' + (tp.length ? tp.join('、') : 'なし');
       }
+      if (e.deltas && e.deltas.some((d) => d !== 0))
+        msg += '\n' + moveLines(e.deltas);
       showBanner(msg);
       if (e.scores) S.scores = e.scores.slice();
+      dwell = 3000;
       break;
     }
     case 'end_game':
@@ -417,6 +436,50 @@ function onEvent(e) {
       break;
   }
   render();
+  return dwell;
+}
+
+// "点数移動: あなた +12300 / AI 2 -12300" from per-player deltas.
+function moveLines(deltas) {
+  const parts = [];
+  for (let p = 0; p < 3; p++)
+    if (deltas[p])
+      parts.push(seatName(p) + ' ' + (deltas[p] > 0 ? '+' : '') + deltas[p]);
+  return parts.length ? '点数移動: ' + parts.join(' / ') : '';
+}
+
+// Settles a win once the final scores are known: updates the score
+// chips, shows the hand value + who paid whom in the banner, and
+// returns the 3s dwell so the presentation stays on screen before
+// the next kyoku starts. No yaku list (by request).
+function finishWin(finalScores) {
+  const pw = S.pendingWin;
+  S.pendingWin = null;
+  const moves = finalScores.map((s, p) => s - pw.prev[p]);
+  S.scores = finalScores;
+  const lines = [];
+  for (const w of pw.wins) {
+    const isTsumo = w.actor === w.target;
+    let pts;
+    if (isTsumo) {
+      // Hand value = what the other two paid, minus the honba bonus
+      // (100 per honba from each payer); the kyotaku pool the winner
+      // also collects is part of the movement, not the hand value.
+      pts = -(moves[(w.actor + 1) % 3] + moves[(w.actor + 2) % 3]) -
+            200 * S.honba;
+    } else {
+      // The ron event's deltas carry this winner's payment (hand
+      // value + 200 per honba); strip the honba part.
+      pts = (w.deltas ? w.deltas[w.actor] : 0) - 200 * S.honba;
+    }
+    lines.push((isTsumo ? 'ツモ！ ' : 'ロン！ ') + seatName(w.actor) +
+               ' ' + pts + '点');
+  }
+  const mv = moveLines(moves);
+  if (mv) lines.push(mv);
+  showBanner(lines.join('\n'));
+  render();
+  return 3000;
 }
 
 /* ================= rendering ================= */
@@ -497,22 +560,30 @@ function renderPonds() {
       let cls = '';
       if (r.tsumogiri) cls += ' tsumogiri';
       if (S.lastRiver && S.lastRiver.seat === p && S.lastRiver.idx === ix) cls += ' latest';
+      // A riichi declaration tile is laid sideways against its
+      // river's direction, top pointing to the declarer's own left
+      // (the log viewer's convention): self -> screen left, right
+      // seat -> screen down, left seat -> screen up. Given as an
+      // absolute rotation replacing the river's base rotation.
+      const riichiRot = rel === 'self' ? 'rotate(-90deg)'
+        : rel === 'R' ? 'rotate(180deg)' : 'rotate(0deg)';
       if (rel === 'self') {
         cell.style.gridRow = dan + 1;
         cell.style.gridColumn = pos + 1;
-        if (r.riichi) cls += ' rot-side';
-        cell.appendChild(tileEl(r.pai, 'sz-pond', cls));
+        const t = tileEl(r.pai, 'sz-pond', cls);
+        if (r.riichi) t.style.transform = riichiRot;
+        cell.appendChild(t);
       } else if (rel === 'R') {
         cell.style.gridRow = 6 - pos;
         cell.style.gridColumn = dan + 1;
-        const t = tileEl(r.pai, 'sz-pond', cls + ' rot-r');
-        if (r.riichi) t.style.transform = 'rotate(0deg)';
+        const t = tileEl(r.pai, 'sz-pond', cls + (r.riichi ? '' : ' rot-r'));
+        if (r.riichi) t.style.transform = riichiRot;
         cell.appendChild(t);
       } else {
         cell.style.gridRow = pos + 1;
         cell.style.gridColumn = 4 - dan;
-        const t = tileEl(r.pai, 'sz-pond', cls + ' rot-l');
-        if (r.riichi) t.style.transform = 'rotate(0deg)';
+        const t = tileEl(r.pai, 'sz-pond', cls + (r.riichi ? '' : ' rot-l'));
+        if (r.riichi) t.style.transform = riichiRot;
         cell.appendChild(t);
       }
       pond.appendChild(cell);
@@ -540,7 +611,11 @@ function renderHands() {
         if (riichiArmed) t.classList.add('reach-ok');
         if (selTile === name) t.classList.add('selected');
         t.addEventListener('click', () => onTileClick(name));
-      } else t.classList.add('dim');
+      } else {
+        t.classList.add('dim');
+        // Tapping a non-discardable tile also cancels the selection.
+        t.addEventListener('click', clearSelection);
+      }
     }
     return t;
   };
@@ -654,6 +729,26 @@ let worker = null, sab = null, sabI32 = null, sabU8 = null;
 let currentReq = null, riichiArmed = false;
 let selTile = null, selTime = 0;
 
+// Worker messages (events + decision requests) are processed in
+// order through this pump. After a win / draw presentation the
+// pump dwells (onEvent's return value) so the result stays on
+// screen before the next kyoku's events flow in.
+let msgQueue = [], pumpTimer = null;
+function pumpQueue() {
+  if (pumpTimer !== null) return;
+  const m = msgQueue.shift();
+  if (!m) return;
+  let dwell = 0;
+  if (m.type === 'event') {
+    let e = null;
+    try { e = JSON.parse(m.data); } catch (_) { /* ignore */ }
+    if (e && e.type !== 'start_game') dwell = onEvent(e) || 0;
+  } else if (m.type === 'request') {
+    try { onRequest(JSON.parse(m.data)); } catch (_) { /* ignore */ }
+  }
+  pumpTimer = setTimeout(() => { pumpTimer = null; pumpQueue(); }, dwell);
+}
+
 function sendAction(obj) {
   if (!sab) return;
   const bytes = new TextEncoder().encode(JSON.stringify(obj));
@@ -666,6 +761,15 @@ function sendAction(obj) {
   selTile = null;
   $('actions').innerHTML = '';
   setStatus('相手の番です');
+  render();
+}
+
+// Drops the single-tap selection; the raised tile sinks back.
+// Triggered by tapping another (non-discardable) tile or anywhere
+// on the table that is not a selectable hand tile.
+function clearSelection() {
+  if (selTile === null) return;
+  selTile = null;
   render();
 }
 
@@ -756,18 +860,21 @@ function init() {
       sabU8 = new Uint8Array(sab);
       setStatus('準備完了。「対局開始」を押してください');
       $('startBtn').disabled = false;
-    } else if (m.type === 'event') {
-      let e = null;
-      try { e = JSON.parse(m.data); } catch (_) { return; }
-      if (e.type === 'start_game') { /* state created at start click */ }
-      else onEvent(e);
-    } else if (m.type === 'request') {
-      try { onRequest(JSON.parse(m.data)); } catch (_) { /* ignore */ }
+    } else if (m.type === 'event' || m.type === 'request') {
+      msgQueue.push(m);
+      pumpQueue();
     }
   };
   worker.onerror = (e) => {
     $('err').textContent = 'ワーカーでエラーが発生しました: ' + (e.message || e.type);
   };
+  // Tapping anywhere on the table except a selectable hand tile
+  // cancels the single-tap selection (the tile sinks back).
+  $('table').addEventListener('click', (e) => {
+    const t = e.target;
+    if (t && t.closest && t.closest('.tile.clickable')) return;
+    clearSelection();
+  });
   $('startBtn').disabled = true;
   $('startBtn').addEventListener('click', () => {
     if (!worker || !sab) return;
