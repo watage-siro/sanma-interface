@@ -382,6 +382,14 @@ function removeFromMyTiles(names) {
 // is available.
 let pendingFlight = null, lastFlight = null;
 
+// How long the message pump dwells after a discard: the flight
+// (or the fallback pop) lasts ~160ms, so the next message --
+// the next player's tsumo / discard -- is only processed once
+// this discard's motion has finished. Without this dwell the
+// pump rendered the next discard the instant the previous
+// flight started, and the motions overlapped.
+const FLIGHT_DWELL_MS = 180;
+
 function captureFlightSource(e) {
   let el = null, origin = null;
   if (e.actor === S.me) {
@@ -410,10 +418,36 @@ function captureFlightSource(e) {
   return { el, origin, rect };
 }
 
+// The rotation (degrees) a pond tile settles with once it has
+// landed: a riichi declaration tile carries it as an inline
+// transform (see renderPonds), the side-seat rivers carry it as
+// the rot-r / rot-l class, and the self river is upright.
+function pondRotation(el) {
+  const t = (el.style && el.style.transform) || '';
+  const m = /rotate\((-?[\d.]+)deg\)/.exec(t);
+  if (m) return parseFloat(m[1]);
+  if (el.classList && el.classList.contains('rot-r')) return -90;
+  if (el.classList && el.classList.contains('rot-l')) return 90;
+  return 0;
+}
+// The flight transform: translation and the settling rotation
+// composed into ONE transform value, so the rotation survives
+// the whole flight (a bare translate would replace it).
+function flightTransform(dx, dy, rot) {
+  return 'translate(' + dx + 'px,' + dy + 'px) rotate(' + rot + 'deg)';
+}
+
 // Flies a clone of the discarded tile from its hand position to
 // its pond cell (~160ms). Runs after render(), so the pond tile
 // is already in place underneath; the clone just makes the
-// origin readable and is then removed.
+// origin readable and is then removed. The clone carries the
+// pond tile's settling rotation from the very first frame:
+// previously the rotation lived only in the rot-r / rot-l class
+// transform, which the flight's inline translate transform
+// overrode -- so the tile flew upright (absolute orientation)
+// and snapped into its seat rotation the moment the clone was
+// removed at landing. (A riichi tile's inline rotation was not
+// copied to the clone at all.)
 function runFlight(pf) {
   const pondEl = { self: $('pond0'), R: $('pondR'), L: $('pondL') }[relSeat(pf.actor)];
   const cell = pondEl && pondEl.children[pf.idx];
@@ -423,18 +457,26 @@ function runFlight(pf) {
     return;
   const tr = table.getBoundingClientRect();
   const sr = pf.rect, tg = target.getBoundingClientRect();
+  if (!tg) return;
+  const rot = pondRotation(target);
+  // tg is the target's ROTATED bounding box; the clone's own
+  // (unrotated) box swaps width/height at +-90 degrees. The
+  // flight is anchored on centres: rotation spins around the
+  // centre (default transform-origin), translation moves it.
+  const swap = Math.abs(rot) === 90;
+  const w = swap ? tg.height : tg.width;
+  const h = swap ? tg.width : tg.height;
   const clone = tileEl(pf.name, 'sz-pond', 'flight');
-  if (target.classList.contains('rot-r')) clone.classList.add('rot-r');
-  if (target.classList.contains('rot-l')) clone.classList.add('rot-l');
-  clone.style.width = tg.width + 'px';
-  clone.style.height = tg.height + 'px';
-  clone.style.left = (sr.left - tr.left + (sr.width - tg.width) / 2) + 'px';
-  clone.style.top = (sr.top - tr.top + (sr.height - tg.height) / 2) + 'px';
+  clone.style.width = w + 'px';
+  clone.style.height = h + 'px';
+  const scx = sr.left + sr.width / 2, scy = sr.top + sr.height / 2;
+  const tcx = tg.left + tg.width / 2, tcy = tg.top + tg.height / 2;
+  clone.style.left = (scx - tr.left - w / 2) + 'px';
+  clone.style.top = (scy - tr.top - h / 2) + 'px';
+  clone.style.transform = 'rotate(' + rot + 'deg)';
   table.appendChild(clone);
-  const dx = tg.left - sr.left - (sr.width - tg.width) / 2;
-  const dy = tg.top - sr.top - (sr.height - tg.height) / 2;
   requestAnimationFrame(() => {
-    clone.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+    clone.style.transform = flightTransform(tcx - scx, tcy - scy, rot);
   });
   setTimeout(() => { clone.remove(); }, 280);
 }
@@ -471,6 +513,7 @@ function onEvent(e) {
       S.pendingReach = e.actor;
       S.scores[e.actor] -= 1000;
       S.kyotaku++;
+      showCall('立直');
       break;
     case 'dahai': {
       // Capture the discard's origin BEFORE the render replaces
@@ -502,6 +545,9 @@ function onEvent(e) {
           // removeFromMyTiles merged the drawn tile into the hand
         }
       } else S.counts[e.actor]--;
+      // Serialize the motions: the pump waits out this discard's
+      // flight before the next hand is drawn / discarded.
+      dwell = FLIGHT_DWELL_MS;
       break;
     }
     case 'pon':
@@ -1072,9 +1118,10 @@ function maybeAutoAct() {
 }
 
 // Worker messages (events + decision requests) are processed in
-// order through this pump. After a win / draw presentation the
-// pump dwells (onEvent's return value) so the result stays on
-// screen before the next kyoku's events flow in.
+// order through this pump. The pump dwells (onEvent's return
+// value) after a win / draw presentation so the result stays on
+// screen, and briefly after every discard so its flight motion
+// finishes before the next hand moves (FLIGHT_DWELL_MS).
 let msgQueue = [], pumpTimer = null;
 function pumpQueue() {
   if (pumpTimer !== null) return;

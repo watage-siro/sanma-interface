@@ -31,6 +31,14 @@
 //      a drawn tile sits separated at the hand's right end (mine
 //      and the opponents'), tsumogiri leaves from it, tedashi
 //      leaves from inside the hand and the drawn tile merges in.
+//   H. The riichi shout banner (mine and the opponents'; the win
+//      presentation has priority), the discard flight carrying
+//      the pond tile's settling rotation from the first frame
+//      (side seats and riichi tiles included), and the message
+//      pump serializing discards: a dahai dwells for its flight,
+//      so the next tsumo is only processed once the motion has
+//      finished. H runs with stubbed layout rects (A-G run
+//      without, which is what exercises the pop fallback).
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -72,6 +80,13 @@ class El {
   }
   get innerHTML() { return this._html; }
   appendChild(ch) { ch.parent = this; this.children.push(ch); return ch; }
+  remove() {
+    if (this.parent) {
+      const i = this.parent.children.indexOf(this);
+      if (i >= 0) this.parent.children.splice(i, 1);
+      this.parent = null;
+    }
+  }
   addEventListener(type, fn) {
     (this._listeners[type] = this._listeners[type] || []).push(fn);
   }
@@ -107,6 +122,7 @@ const sandbox = {
   console,
   setTimeout,
   clearTimeout,
+  requestAnimationFrame: (cb) => { cb(0); return 0; },
   TextEncoder,
   TextDecoder,
   SharedArrayBuffer,
@@ -561,13 +577,159 @@ assert(lastFlight && lastFlight.origin === 'hand',
 JSON.stringify(failures);
 `;
 
-let failures;
-try {
-  failures = JSON.parse(vm.runInContext(driver, sandbox, { filename: 'driver.js' }));
-} catch (e) {
-  console.error('driver error:', e);
-  process.exit(1);
-}
+/* ---------------- driver 2: section H (needs layout) ---------------- */
+// Runs after the harness stubs getBoundingClientRect onto every
+// created element, so captureFlightSource / runFlight take the
+// real flight path (A-G above deliberately run without layout).
+const driver2 = String.raw`
+'use strict';
+(async () => {
+  const F = [];
+  const A = (cond, msg) => { if (!cond) F.push(msg); };
+  const $id2 = (id) => document.getElementById(id);
+  const flightsInTable = () => {
+    const out = [];
+    const walk = (el) => {
+      if (el._classes && el._classes.has('flight')) out.push(el);
+      for (const c of el.children) walk(c);
+    };
+    walk($id2('table'));
+    return out;
+  };
+  const lastFlightTransform = () => {
+    const fl = flightsInTable();
+    return fl.length ? String(fl[fl.length - 1].style.transform || '') : null;
+  };
+
+  /* ---- H1: riichi shout banner ---- */
+  S = freshKyoku(); S.me = 0;
+  startKyoku(HAND13);
+  onEvent({ type: 'tsumo', actor: 1, pai: '?' });
+  onEvent({ type: 'reach', actor: 1 });
+  const cbH = $id2('callBanner');
+  A(cbH.textContent === '立直' && cbH.style.display === 'block',
+    'H1: an opponent riichi should shout 立直, got "' + cbH.textContent +
+    '" / ' + cbH.style.display);
+  onEvent({ type: 'dahai', actor: 1, pai: '5s', tsumogiri: false });
+  onEvent({ type: 'tsumo', actor: 0, pai: '2p' });
+  onEvent({ type: 'reach', actor: 0 });
+  A(cbH.textContent === '立直' && cbH.style.display === 'block',
+    'H1: my own riichi should shout 立直 too, got "' + cbH.textContent +
+    '" / ' + cbH.style.display);
+  onEvent({ type: 'dahai', actor: 0, pai: '5s', tsumogiri: false });
+  // The win presentation has priority over the riichi shout.
+  onEvent({ type: 'hora_detail', actor: 2, han: 2, fu: 30, yakuman: 0,
+    tehai: ['1m','2m','3m','4p','5p','6p','7s','8s','9s','2s','3s'],
+    pai: '4s' });
+  onEvent({ type: 'hora', actor: 2, target: 1, pai: '4s',
+    deltas: [0, -8000, 8000] });
+  onEvent({ type: 'hora_scores', scores: [35000, 27000, 43000] });
+  A($id2('banner').style.display === 'block',
+    'H1: the win banner should be up before the priority check');
+  hideCallBanner();
+  onEvent({ type: 'reach', actor: 1 });
+  A(cbH.style.display !== 'block',
+    'H1: a riichi shout must not cover the win presentation');
+
+  /* ---- H2: flight rotation + the dahai dwell ---- */
+  S = freshKyoku(); S.me = 0;
+  startKyoku(HAND13);
+  const dwellTsumo = onEvent({ type: 'tsumo', actor: 1, pai: '?' });
+  A(dwellTsumo === 0, 'H2: a tsumo should not dwell, got ' + dwellTsumo);
+  const flightsBefore = flightsInTable().length;
+  const dwellR = onEvent({ type: 'dahai', actor: 1, pai: '6s', tsumogiri: true });
+  A(dwellR >= 160,
+    'H2: a dahai should dwell for its flight (>=160ms), got ' + dwellR);
+  A(flightsInTable().length === flightsBefore + 1,
+    'H2: the dahai should launch exactly one flight clone');
+  let tf = lastFlightTransform();
+  A(tf !== null && tf.includes('rotate(-90deg)'),
+    'H2: a right-seat flight should carry rotate(-90deg) from the ' +
+    'first frame, got ' + tf);
+  A(tf !== null && tf.includes('translate('),
+    'H2: the flight transform should compose translate + rotate, got ' + tf);
+  onEvent({ type: 'tsumo', actor: 2, pai: '?' });
+  onEvent({ type: 'dahai', actor: 2, pai: '6s', tsumogiri: true });
+  tf = lastFlightTransform();
+  A(tf !== null && tf.includes('rotate(90deg)'),
+    'H2: a left-seat flight should carry rotate(90deg), got ' + tf);
+  onEvent({ type: 'tsumo', actor: 0, pai: '9p' });
+  onEvent({ type: 'dahai', actor: 0, pai: '9p', tsumogiri: true });
+  tf = lastFlightTransform();
+  A(tf !== null && tf.includes('rotate(0deg)'),
+    'H2: a self flight should carry rotate(0deg), got ' + tf);
+  // A riichi declaration tile settles sideways (inline rotation
+  // on the pond tile: 180deg for the right seat); the flight
+  // must use that same rotation, not the river's base rotation.
+  onEvent({ type: 'tsumo', actor: 1, pai: '?' });
+  onEvent({ type: 'reach', actor: 1 });
+  onEvent({ type: 'dahai', actor: 1, pai: '2m', tsumogiri: false });
+  tf = lastFlightTransform();
+  A(tf !== null && tf.includes('rotate(180deg)'),
+    'H2: a right-seat riichi flight should carry rotate(180deg), got ' + tf);
+  // pondRotation itself: the seat classes and the inline override.
+  A(pondRotation($id2('pondR').children[0].children[0]) === -90,
+    'H2: pondRotation should read the right river base as -90');
+  A(pondRotation($id2('pondL').children[0].children[0]) === 90,
+    'H2: pondRotation should read the left river base as 90');
+  A(pondRotation($id2('pondR').children[1].children[0]) === 180,
+    'H2: pondRotation should read a riichi tile inline rotation as 180');
+
+  /* ---- H3: the pump serializes discards ---- */
+  S = freshKyoku(); S.me = 0;
+  startKyoku(HAND13);
+  msgQueue.length = 0;
+  if (pumpTimer !== null) { clearTimeout(pumpTimer); pumpTimer = null; }
+  const evMsg = (e) => ({ type: 'event', data: JSON.stringify(e) });
+  msgQueue.push(evMsg({ type: 'tsumo', actor: 1, pai: '?' }));
+  msgQueue.push(evMsg({ type: 'dahai', actor: 1, pai: '6s', tsumogiri: true }));
+  msgQueue.push(evMsg({ type: 'tsumo', actor: 2, pai: '?' }));
+  pumpQueue();
+  A(S.counts[1] === 14, 'H3: the first tsumo should be applied at once');
+  A(S.rivers[1].length === 0, 'H3: the dahai should still be queued');
+  await new Promise((r) => setTimeout(r, 60));
+  A(S.rivers[1].length === 1, 'H3: the dahai should be applied next');
+  A(S.counts[2] === 13,
+    'H3: the next tsumo must wait for the discard flight to finish');
+  await new Promise((r) => setTimeout(r, 350));
+  A(S.counts[2] === 14,
+    'H3: the next tsumo should be applied once the flight dwell elapsed');
+  if (pumpTimer !== null) { clearTimeout(pumpTimer); pumpTimer = null; }
+  msgQueue.length = 0;
+
+  return JSON.stringify(F);
+})()
+`;
+
+(async () => {
+  let failures;
+  try {
+    failures = JSON.parse(vm.runInContext(driver, sandbox, { filename: 'driver.js' }));
+  } catch (e) {
+    console.error('driver error:', e);
+    process.exit(1);
+  }
+
+  // Stub layout for section H: every element created from now on
+  // reports a generic rect (and the table a fixed one), so the
+  // flight path -- not the pop fallback -- is exercised.
+  const origCreateElement = documentStub.createElement;
+  documentStub.createElement = (tag) => {
+    const el = origCreateElement(tag);
+    el.getBoundingClientRect = () => el._rect ||
+      { left: 120, top: 120, width: 28, height: 38, right: 148, bottom: 158 };
+    return el;
+  };
+  documentStub.getElementById('table').getBoundingClientRect = () =>
+    ({ left: 0, top: 0, width: 400, height: 400, right: 400, bottom: 400 });
+  try {
+    const extra = JSON.parse(await vm.runInContext(driver2, sandbox,
+                                                   { filename: 'driver2.js' }));
+    failures.push(...extra);
+  } catch (e) {
+    console.error('driver2 error:', e);
+    process.exit(1);
+  }
 
 // CSS side of C/D: hand tiles carry no glow/frame at all (the
 // clickable and selected rules must not set a box-shadow), and no
@@ -589,9 +751,18 @@ if (!html.includes("return 'Back.svg'"))
 if (!/\.sz-pond\s*\{\s*width: 4\.5cqw; height: 6cqw;/.test(html))
   failures.push('F: pond tile size should be 4.5x6cqw');
 
+// H (source side): riichi goes through the same shout banner as
+// pon / kan, and the flight transform composes its rotation
+// instead of replacing it.
+if (!html.includes("showCall('立直')"))
+  failures.push('H1: the reach event should shout 立直 via showCall');
+if (!/flightTransform[\s\S]*?rotate\(/.test(html))
+  failures.push('H2: flightTransform should compose translate + rotate');
+
 if (failures.length) {
   for (const f of failures) console.log('FAIL:', f);
   console.log(`TEST FAILED (${failures.length})`);
   process.exit(1);
 }
 console.log('TEST PASSED');
+})();
