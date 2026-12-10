@@ -47,6 +47,14 @@
 //      footprint wrap (a kakan wrap stacks the added tile in
 //      its own slot), so meld groups cannot paint over each
 //      other.
+//   J. Opponent-hand display toggle (相手の手牌表示, default
+//      OFF): the stream tracker's 'hands' snapshots carry every
+//      concealed hand + each player's just-drawn tile. OFF keeps
+//      the opponents face-down even with a snapshot available;
+//      ON renders their hands face-up from the snapshot (sorted,
+//      the drawn tile separated at the end), toggling applies
+//      immediately mid-game, the win reveal still takes
+//      precedence, and OFF restores the backs.
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -648,6 +656,84 @@ assert(wrapTiles.every((t) => String(t.style.transform || '')
     .includes('rotate(')),
   'I2: both stacked tiles should carry the sideways rotation');
 
+/* ---- J: opponent-hand display toggle ---- */
+S = freshKyoku(); S.me = 0;
+startKyoku(HAND13);
+const OPP13 = ['1m','2m','3m','4p','5p','6p','7s','8s','9s','2s','3s','4s','E'];
+const OPP13_L = ['9m','8m','7m','6p','5pr','4p','3s','2s','1s','W','P','F','C'];
+const handsEv = (t1, d1) => onEvent({ type: 'hands',
+  tehai: [HAND13, t1, OPP13_L], drawn: [null, d1, null] });
+handsEv(OPP13, null);
+srcs = imgSrcs($id('handR'));
+assert(srcs.length === 13 && srcs.every((s) => s.includes('Back')),
+  'J: default OFF -- opponent stays face-down even with a snapshot, got ' +
+  JSON.stringify(srcs));
+assert(!settings.showHands && togBtn('showHands') &&
+  !togBtn('showHands').classList.contains('on'),
+  'J: the hand-display toggle exists and defaults to OFF');
+// ON: the click re-renders immediately.
+togBtn('showHands').click();
+assert(settings.showHands && togBtn('showHands').classList.contains('on'),
+  'J: clicking the toggle turns hand display ON');
+srcs = imgSrcs($id('handR'));
+assert(srcs.length === 13 && srcs.every((s) => !s.includes('Back')),
+  'J: ON should reveal the opponent hand face-up, got ' + JSON.stringify(srcs));
+assert(srcs[0].includes('Man1') && srcs[12].includes('Ton'),
+  'J: revealed hand should be sorted (1m first, E last), got ' +
+  JSON.stringify(srcs));
+srcs = imgSrcs($id('handL'));
+assert(srcs.length === 13 && srcs.every((s) => !s.includes('Back')),
+  'J: the left opponent should be face-up too, got ' + JSON.stringify(srcs));
+// A tsumo (snapshot posted first, as in the real stream): the
+// drawn tile is face-up and separated at the end of the column.
+handsEv(OPP13.concat(['9s']), '9s');
+onEvent({ type: 'tsumo', actor: 1, pai: '?' });
+(function () {
+  const kids = $id('handR').children;
+  assert(kids.length === 14,
+    'J: 14 tiles after the tsumo, got ' + kids.length);
+  assert(kids[13].classList.contains('drawn-out'),
+    'J: the drawn tile should be separated at the end when face-up');
+  assert(!kids[12].classList.contains('drawn-out'),
+    'J: only the drawn tile is separated');
+  const s = imgSrcs($id('handR'));
+  assert(s[13].includes('Sou9'),
+    'J: the separated tile should be the drawn 9s face-up, got ' + s[13]);
+})();
+// Tedashi: the drawn tile merges into the sorted hand.
+handsEv(OPP13.filter((x) => x !== '2s').concat(['9s']), null);
+onEvent({ type: 'dahai', actor: 1, pai: '2s', tsumogiri: false });
+(function () {
+  const kids = $id('handR').children;
+  assert(kids.length === 13 &&
+    !kids.some((k) => k.classList.contains('drawn-out')),
+    'J: after the discard the hand is 13 with no separation');
+  const s = imgSrcs($id('handR'));
+  assert(s.every((x) => !x.includes('Back')) &&
+    s.some((x) => x.includes('Sou9')),
+    'J: the drawn tile should have merged into the face-up hand');
+})();
+// The win reveal still takes precedence over the toggle display.
+onEvent({ type: 'hora_detail', actor: 1, han: 2, fu: 30, yakuman: 0,
+  tehai: ['1m','2m','3m','4p','5p','6p','7s','8s','9s','2s','3s'],
+  pai: '4s' });
+onEvent({ type: 'hora', actor: 1, target: 0, pai: '4s',
+  deltas: [-8000, 8000, 0] });
+onEvent({ type: 'hora_scores', scores: [27000, 43000, 35000] });
+srcs = imgSrcs($id('handR'));
+assert(srcs.length === 12 && srcs[srcs.length - 1].includes('Sou4'),
+  'J: the win reveal (concealed + winning tile) should win over the ' +
+  'toggle display, got ' + JSON.stringify(srcs));
+// OFF again: the next kyoku is face-down.
+togBtn('showHands').click();
+assert(!settings.showHands, 'J: clicking again turns hand display OFF');
+startKyoku(HAND13);
+handsEv(OPP13, null);
+render();
+srcs = imgSrcs($id('handR'));
+assert(srcs.length === 13 && srcs.every((s) => s.includes('Back')),
+  'J: OFF restores face-down backs, got ' + JSON.stringify(srcs));
+
 JSON.stringify(failures);
 `;
 
@@ -842,6 +928,13 @@ if (!html.includes("showCall('立直')"))
   failures.push('H1: the reach event should shout 立直 via showCall');
 if (!/flightTransform[\s\S]*?rotate\(/.test(html))
   failures.push('H2: flightTransform should compose translate + rotate');
+
+// J (source side): the opponent-hand display toggle exists and
+// the 'hands' snapshots are consumed by the page.
+if (!html.includes("'相手の手牌表示'") || !html.includes('showHands'))
+  failures.push('J: the opponent-hand display toggle should exist');
+if (!html.includes("e.type === 'hands'"))
+  failures.push('J: the page should consume hands snapshots');
 
 if (failures.length) {
   for (const f of failures) console.log('FAIL:', f);

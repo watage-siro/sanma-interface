@@ -423,6 +423,13 @@ function sideTileEl(name, sizeCls, seat) {
 
 /* ================= game state (from mjai events) ================= */
 let S = null;
+// Latest 'hands' snapshot from the stream tracker (wasm side):
+// every player's concealed tiles (mjai names) plus each player's
+// just-drawn tile (or null). Stored only; consumed solely by the
+// opponent-hand display toggle (settings.showHands, default OFF)
+// so the user can see what hand a bot is thinking over. The win
+// reveal (hora_detail) is a separate feature and wins over it.
+let oppHands = null;
 function freshKyoku() {
   return {
     scores: [35000, 35000, 35000], honba: 0, kyotaku: 0, dealer: 0,
@@ -571,6 +578,13 @@ function runFlight(pf) {
 // should dwell before processing the next message -- used to hold
 // the win / draw presentation on screen (see finishWin).
 function onEvent(e) {
+  if (e.type === 'hands') {
+    // Snapshot only -- no render here. It is posted just before
+    // the event line that changed the hands, and that event's
+    // render picks it up.
+    oppHands = { tehai: e.tehai || [], drawn: e.drawn || [] };
+    return 0;
+  }
   if (!S) return 0;
   let dwell = 0;
   switch (e.type) {
@@ -1007,6 +1021,24 @@ function renderHands() {
         box.appendChild(sideTileEl(name, 'sz-side', rel));
       if (S.revealPai[p])
         box.appendChild(sideTileEl(S.revealPai[p], 'sz-side', rel));
+    } else if (settings.showHands && oppHands && oppHands.tehai[p]) {
+      // Opt-in opponent-hand display: the tracked concealed hand
+      // face-up, sorted, with the just-drawn tile separated at
+      // the end of the column (face-up, like the backs layout).
+      const tiles = oppHands.tehai[p].slice();
+      const drawnName = oppHands.drawn ? oppHands.drawn[p] : null;
+      let drawnTile = null;
+      if (drawnName) {
+        const i = tiles.indexOf(drawnName);
+        if (i >= 0) { tiles.splice(i, 1); drawnTile = drawnName; }
+      }
+      for (const name of sortHand(tiles))
+        box.appendChild(sideTileEl(name, 'sz-side', rel));
+      if (drawnTile) {
+        const w = sideTileEl(drawnTile, 'sz-side', rel);
+        w.classList.add('drawn-out');
+        box.appendChild(w);
+      }
     } else {
       // Face-down backs by count; a just-drawn tile is shown
       // separated at the end of the column (the seat's own right
@@ -1136,8 +1168,12 @@ let selIdx = -1, selTime = 0; // selected hand-tile instance (render index)
 // noCalls: pon / daiminkan responses are passed automatically
 // (ron is NOT a call -- it follows autoWin). autoNuki: a North
 // is nukied automatically whenever the engine offers it,
-// including during riichi.
-let settings = { autoWin: false, noCalls: false, autoNuki: false };
+// including during riichi. showHands is not an auto-play
+// setting but shares the toggle bar: it reveals the opponents'
+// concealed hands face-up (from the stream tracker's 'hands'
+// snapshots) so the user can see what a bot is thinking over.
+let settings = { autoWin: false, noCalls: false, autoNuki: false,
+                 showHands: false };
 
 function paintToggle(b, label, on) {
   b.textContent = label + '：' + (on ? 'ON' : 'OFF');
@@ -1154,12 +1190,14 @@ function buildToggles() {
     ['autoWin', '自動和了'],
     ['noCalls', '鳴きなし'],
     ['autoNuki', '自動北抜き'],
+    ['showHands', '相手の手牌表示'],
   ];
   for (const [key, label] of defs) {
     const b = mkBtn('', () => {
       settings[key] = !settings[key];
       paintToggle(b, label, settings[key]);
       maybeAutoAct(); // apply to a pending decision right away
+      render(); // a display toggle takes effect at once
     }, 'tog');
     b.id = 'tog-' + key;
     paintToggle(b, label, settings[key]);
@@ -1389,6 +1427,7 @@ function init() {
     S.me = seat;
     S.over = false;
     S.fullLog = null;
+    oppHands = null; // no snapshot yet for the new game
     $('logBtn').disabled = true;
     $('actions').innerHTML = '';
     hideFinal(); hideBanner();

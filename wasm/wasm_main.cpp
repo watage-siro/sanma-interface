@@ -9,7 +9,7 @@
 // the end for download / review.
 //
 // The stream tracker below mirrors the kyoku from the raw events
-// (it sees the unredacted stream) for two UI features:
+// (it sees the unredacted stream) for three UI features:
 //   * at a hora it posts a "hora_detail" event just before the hora
 //     line, carrying the winner's concealed hand (so the UI can
 //     reveal it during the win presentation) and the hand's fu /
@@ -24,6 +24,13 @@
 //     received. Within a payment plateau (6-7 han, 8-10, 11-12) an
 //     ura-only difference of 1 han is not identifiable from the
 //     points; the smallest matching han is reported then.
+//   * after every event that changes a concealed hand it posts a
+//     "hands" event (posted just BEFORE the triggering event line,
+//     like hora_detail): every player's concealed tiles plus each
+//     player's just-drawn tile. The page only uses it for the
+//     opt-in opponent-hand display (default OFF) -- e.g. to see
+//     what hand a bot is taking a long time over. The live stream
+//     itself stays redacted as before.
 
 #include <algorithm>
 #include <array>
@@ -118,6 +125,23 @@ enum class Sit { None, Rinshan, Haitei, Houtei, Chankan };
 // scores. Used only to enrich hora events (see file header).
 class HandTracker {
 public:
+    // Snapshot of every concealed hand (mjai names, acquisition
+    // order) plus each player's just-drawn tile (null when the
+    // player has no pending draw). Consumed by the page's opt-in
+    // opponent-hand display only.
+    void postHands() const {
+        json tehai = json::array();
+        json drawn = json::array();
+        for (int p = 0; p < 3; ++p) {
+            json arr = json::array();
+            for (const auto& t : hand_[p]) arr.push_back(mjaiName(t));
+            tehai.push_back(arr);
+            drawn.push_back(hasDrawn_[p] ? json(mjaiName(drawn_[p]))
+                                         : json(nullptr));
+        }
+        postJson({{"type", "hands"}, {"tehai", tehai}, {"drawn", drawn}});
+    }
+
     void process(const json& e) {
         const std::string type = e.value("type", std::string());
         // The chankan window lasts exactly until the next event
@@ -165,6 +189,7 @@ private:
                            ? parsePaiArray(e["tehai"][p])
                            : std::vector<PhysTile>{};
             melds_[p].clear();
+            hasDrawn_[p] = false;
             nuki_[p] = 0;
             riichi_[p] = dblRiichi_[p] = false;
             ippatsu_[p] = closeIppatsu_[p] = false;
@@ -199,7 +224,10 @@ private:
             --drawable_;
             ++liveDraws_[a];
         }
-        hand_[a].push_back(parsePaiName(e.value("pai", "")));
+        const PhysTile drawnTile = parsePaiName(e.value("pai", ""));
+        hand_[a].push_back(drawnTile);
+        drawn_[a] = drawnTile;
+        hasDrawn_[a] = true;
         // Engine drawSituational, evaluated after the draw.
         lastSit_[a] = fromRinshan ? Sit::Rinshan
                                   : (drawable_ == 0 ? Sit::Haitei : Sit::None);
@@ -211,6 +239,7 @@ private:
     void onDahai(const json& e) {
         const int a = actorOf(e);
         if (a < 0) return;
+        hasDrawn_[a] = false;
         removeOne(hand_[a], parsePaiName(e.value("pai", "")));
         ++dahaiCount_[a];
         if (closeIppatsu_[a]) {
@@ -251,6 +280,7 @@ private:
     void onAnkan(const json& e) {
         const int a = actorOf(e);
         if (a < 0) return;
+        hasDrawn_[a] = false; // rinshan draw sets it again
         const std::vector<PhysTile> consumed =
             parsePaiArray(e.value("consumed", json::array()));
         removeTiles(hand_[a], consumed);
@@ -270,6 +300,7 @@ private:
     void onKakan(const json& e) {
         const int a = actorOf(e);
         if (a < 0) return;
+        hasDrawn_[a] = false; // rinshan draw sets it again
         const int addedType = parsePaiName(e.value("pai", "")).type;
         const std::vector<PhysTile> all =
             parsePaiArray(e.value("consumed", json::array()));
@@ -292,6 +323,7 @@ private:
     void onNuki(const json& e) {
         const int a = actorOf(e);
         if (a < 0) return;
+        hasDrawn_[a] = false; // rinshan draw sets it again
         removeOne(hand_[a], PhysTile{sanma::kNorth, false});
         ++nuki_[a];
         ++callsMade_;
@@ -419,6 +451,8 @@ private:
     int pool_ = 0;
     std::array<int, 3> scores_{};
     std::array<std::vector<PhysTile>, 3> hand_;
+    std::array<PhysTile, 3> drawn_{};
+    std::array<bool, 3> hasDrawn_{};
     std::array<std::vector<MeldState>, 3> melds_;
     std::array<int, 3> nuki_{};
     std::array<bool, 3> riichi_{}, dblRiichi_{}, ippatsu_{}, closeIppatsu_{};
@@ -465,6 +499,14 @@ private:
             tracker_.process(e);
             const std::string type =
                 e.value("type", std::string());
+            // Same pattern for the hands snapshot: posted before
+            // the line that changed the hands, so the page's next
+            // render already sees the new state.
+            if (type == "start_kyoku" || type == "tsumo" ||
+                type == "dahai" || type == "pon" ||
+                type == "daiminkan" || type == "ankan" ||
+                type == "kakan" || type == "nukidora")
+                tracker_.postHands();
             if (type == "start_kyoku" && e.contains("tehai")) {
                 for (int p = 0; p < 3; ++p) {
                     if (p == humanSeat_) continue;

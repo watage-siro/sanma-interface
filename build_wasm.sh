@@ -10,7 +10,11 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 SANMA=${SANMA_AI_DIR:-$HOME/workspace/sanma-ai}
+# defense.cpp / defense_select.cpp are linked because sim/players.cpp
+# references them (defense is profile-gated, default OFF, so the
+# shipped bot's behaviour is unchanged); sanma-ai stays read-only.
 SRCS="$SANMA/engine/shanten.cpp $SANMA/engine/score.cpp $SANMA/engine/ev.cpp
+      $SANMA/engine/defense.cpp $SANMA/engine/defense_select.cpp
       $SANMA/sim/engine.cpp $SANMA/sim/players.cpp
       wasm/human_player.cpp wasm/wasm_main.cpp"
 
