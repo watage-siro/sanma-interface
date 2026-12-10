@@ -11,11 +11,13 @@
 
 mergeInto(LibraryManager.library, {
   js_post_event: function (ptr, len) {
-    self.postMessage({ type: 'event', data: UTF8ToString(ptr, len) });
+    self.postMessage({ type: 'event', game_id: self.__gameId,
+                       data: UTF8ToString(ptr, len) });
   },
 
   js_post_request: function (ptr, len) {
-    self.postMessage({ type: 'request', data: UTF8ToString(ptr, len) });
+    self.postMessage({ type: 'request', game_id: self.__gameId,
+                       data: UTF8ToString(ptr, len) });
   },
 
   js_wait_action: function (outPtr, cap) {

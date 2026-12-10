@@ -290,15 +290,18 @@
   #toggles button.tog.on { background: #2b6cb0; color: #fff; font-weight: 700; }
   #actions .note { color: #a0aec0; font-size: 13px; }
   .err { color: #fc8181; font-size: 13px; width: min(96vmin, 720px); }
+  .err:empty { display: none; }
 </style>
 </head>
 <body>
 <header>
   <h1>sanmaAI 対戦</h1>
-  <button id="startBtn">対局開始</button>
+  <button id="startBtn" disabled>対局開始</button>
   <button id="logBtn" class="sub" disabled>牌譜を保存</button>
 </header>
 <div id="status">読み込み中…</div>
+<div class="err" id="err" role="alert"></div>
+<button id="reloadBtn" type="button" hidden>再読み込み</button>
 <div id="toggles"><span class="cap">自動設定：</span></div>
 <div class="table" id="table">
   <div class="dora-panel" id="doraPanel"></div>
@@ -317,7 +320,6 @@
   <div class="final" id="final"></div>
 </div>
 <div id="actions"></div>
-<div class="err" id="err"></div>
 
 <script>
 'use strict';
@@ -474,6 +476,7 @@ function removeFromMyTiles(names) {
 // the source rect into the post-render flight when layout info
 // is available.
 let pendingFlight = null, lastFlight = null;
+const flightCleanups = new Set();
 
 // How long the message pump dwells after a discard: the flight
 // (or the fallback pop) lasts ~160ms, so the next message --
@@ -568,10 +571,18 @@ function runFlight(pf) {
   clone.style.top = (scy - tr.top - h / 2) + 'px';
   clone.style.transform = 'rotate(' + rot + 'deg)';
   table.appendChild(clone);
-  requestAnimationFrame(() => {
+  const frame = requestAnimationFrame(() => {
     clone.style.transform = flightTransform(tcx - scx, tcy - scy, rot);
   });
-  setTimeout(() => { harvestImgs(clone); clone.remove(); }, 280);
+  const timer = setTimeout(cleanup, 280);
+  function cleanup() {
+    cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    flightCleanups.delete(cleanup);
+    harvestImgs(clone);
+    clone.remove();
+  }
+  flightCleanups.add(cleanup);
 }
 
 // Applies one mjai event. Returns how long (ms) the message pump
@@ -752,6 +763,7 @@ function onEvent(e) {
     case 'fulllog':
       S.fullLog = e.log;
       document.getElementById('logBtn').disabled = false;
+      if (S.over) showFinal();
       break;
     case 'result':
       S.result = e;
@@ -976,7 +988,11 @@ function renderHands() {
   const mine = $('hand0'), hr = $('handR'), hl = $('handL');
   mine.innerHTML = ''; hr.innerHTML = ''; hl.innerHTML = '';
   // mine
-  const clickable = currentReq && currentReq.kind === 'draw' ? currentReq.options : null;
+  const reveal = S.reveal[S.me];
+  const drawReq = !reveal && currentReq?.kind === 'draw' ? currentReq : null;
+  const clickable = drawReq?.options;
+  const view = drawReq?.view;
+  const locked = view?.riichi?.[view.self];
   const discardable = clickable
     ? new Set(clickable.discards.map((d) => d.pai)) : new Set();
   // While riichi is armed, only tiles the engine marks as riichi-declaring
@@ -989,10 +1005,10 @@ function renderHands() {
   // row), never per tile type: with several copies of the same tile
   // only the tapped one floats. idx runs over the sorted hand,
   // with the drawn tile at index sorted.length.
-  const mkMine = (name, idx, extra) => {
-    const t = tileEl(name, 'sz-hand', extra);
+  const mkMine = (name, idx, isDrawn = false) => {
+    const t = tileEl(name, 'sz-hand', isDrawn ? 'drawn' : undefined);
     if (clickable) {
-      if (active.has(name)) {
+      if (active.has(name) && (!locked || (isDrawn && name === view.drawn))) {
         t.classList.add('clickable');
         if (selIdx === idx) t.classList.add('selected');
         t.addEventListener('click', () => onTileClick(name, idx));
@@ -1007,9 +1023,10 @@ function renderHands() {
     }
     return t;
   };
-  const sorted = sortHand(S.myHand);
+  const sorted = sortHand(reveal || S.myHand);
   sorted.forEach((name, i) => mine.appendChild(mkMine(name, i)));
-  if (S.myDrawn) mine.appendChild(mkMine(S.myDrawn, sorted.length, 'drawn'));
+  const drawn = reveal ? S.revealPai[S.me] : locked ? view.drawn : S.myDrawn;
+  if (drawn) mine.appendChild(mkMine(drawn, sorted.length, true));
   // opponents: face-down backs by count, except a winner whose
   // hand is revealed during the win presentation (hora_detail).
   for (const p of [0, 1, 2]) {
@@ -1152,13 +1169,14 @@ function showFinal() {
       ' / 代替処理 ' + S.result.fallbacks + '</div>';
   f.innerHTML = html;
   f.style.display = 'flex';
-  $('startBtn').disabled = false;
+  $('startBtn').disabled = !(S.over && S.fullLog != null && S.result);
   $('startBtn').textContent = 'もう一局';
   setStatus('終局しました');
 }
 
 /* ================= worker / actions ================= */
 let worker = null, sab = null, sabI32 = null, sabU8 = null;
+let gameId = 0;
 let currentReq = null, riichiArmed = false;
 let selIdx = -1, selTime = 0; // selected hand-tile instance (render index)
 
@@ -1196,7 +1214,9 @@ function buildToggles() {
     const b = mkBtn('', () => {
       settings[key] = !settings[key];
       paintToggle(b, label, settings[key]);
-      maybeAutoAct(); // apply to a pending decision right away
+      const acted = maybeAutoAct();
+      if (!acted && key === 'noCalls' && currentReq?.kind === 'discard_response')
+        renderResponseActions(currentReq);
       render(); // a display toggle takes effect at once
     }, 'tog');
     b.id = 'tog-' + key;
@@ -1227,11 +1247,11 @@ function maybeAutoAct() {
     // After declaring riichi the hand is locked to tsumogiri:
     // discard the drawn tile automatically unless a real decision
     // remains (the engine offering nuki / ankan / kakan).
-    if (S && S.riichi[S.me] && !o.nuki &&
+    const view = currentReq.view;
+    if (view?.riichi?.[view.self] && !o.nuki &&
         !(o.ankan && o.ankan.length) && !(o.kakan && o.kakan.length) &&
         !o.kyushu) {
-      const drawn = currentReq.view && currentReq.view.drawn;
-      const d = (o.discards || []).find((x) => x.pai === drawn) ||
+      const d = (o.discards || []).find((x) => x.pai === view.drawn) ||
                 (o.discards || [])[0];
       if (d) {
         sendAction({ action: 'discard', pai: d.pai });
@@ -1346,10 +1366,10 @@ function onRequest(req) {
     }
   }
   if (maybeAutoAct()) return; // consumed by an auto-play setting
-  const bar = $('actions');
-  bar.innerHTML = '';
-  const o = req.options || {};
   if (req.kind === 'draw') {
+    const bar = $('actions');
+    bar.innerHTML = '';
+    const o = req.options || {};
     setStatus('あなたの番です', true);
     if (o.tsumo) bar.appendChild(mkBtn('ツモ', () => sendAction({ action: 'tsumo' }), 'warn'));
     const reachTiles = (o.discards || []).filter((d) => d.riichi);
@@ -1374,16 +1394,32 @@ function onRequest(req) {
       (reachTiles.length ? '。立直はボタン→宣言牌を2回タップ' : '');
     bar.appendChild(note);
   } else {
-    const ctx = req.context || {};
-    const who = ctx.discarder !== undefined ? seatName(ctx.discarder)
-      : ctx.actor !== undefined ? seatName(ctx.actor) : '';
-    setStatus(who + 'の ' + (ctx.pai || '') + ' への応答', true);
-    if (o.ron) bar.appendChild(mkBtn('ロン', () => sendAction({ action: 'ron' }), 'warn'));
-    if (o.pon) bar.appendChild(mkBtn('ポン', () => sendAction({ action: 'pon' })));
-    if (o.daiminkan) bar.appendChild(mkBtn('大明槓', () => sendAction({ action: 'daiminkan' })));
-    if (o.pass) bar.appendChild(mkBtn('パス', () => sendAction({ action: 'pass' }), 'sub'));
+    renderResponseActions(req);
   }
   render();
+}
+
+function renderResponseActions(req) {
+  const bar = $('actions');
+  bar.innerHTML = '';
+  const ctx = req.context || {};
+  const who = ctx.discarder !== undefined ? seatName(ctx.discarder)
+    : ctx.actor !== undefined ? seatName(ctx.actor) : '';
+  setStatus(who + 'の ' + (ctx.pai || '') + ' への応答', true);
+  const o = req.options || {};
+  if (o.ron) bar.appendChild(mkBtn('ロン', () => sendAction({ action: 'ron' }), 'warn'));
+  if (!settings.noCalls) {
+    if (o.pon) bar.appendChild(mkBtn('ポン', () => sendAction({ action: 'pon' })));
+    if (o.daiminkan) bar.appendChild(mkBtn('大明槓', () => sendAction({ action: 'daiminkan' })));
+  }
+  if (o.pass) bar.appendChild(mkBtn('パス', () => sendAction({ action: 'pass' }), 'sub'));
+}
+
+function showLoadFailure() {
+  $('startBtn').disabled = true;
+  setStatus('ゲームの読み込みに失敗しました');
+  $('err').textContent = 'ページを再読み込みして、もう一度お試しください。';
+  $('reloadBtn').hidden = false;
 }
 
 function init() {
@@ -1394,7 +1430,13 @@ function init() {
     return;
   }
   buildToggles();
-  worker = new Worker('game-worker.js');
+  $('reloadBtn').addEventListener('click', () => window.location.reload());
+  try {
+    worker = new Worker('game-worker.js');
+  } catch {
+    showLoadFailure();
+    return;
+  }
   worker.onmessage = (ev) => {
     const m = ev.data || {};
     if (m.type === 'ready') {
@@ -1403,12 +1445,19 @@ function init() {
       sabU8 = new Uint8Array(sab);
       setStatus('準備完了。「対局開始」を押してください');
       $('startBtn').disabled = false;
-    } else if (m.type === 'event' || m.type === 'request') {
+    } else if (m.type === 'load_failed') {
+      showLoadFailure();
+    } else if (S && m.game_id === gameId &&
+               (m.type === 'event' || m.type === 'request')) {
       msgQueue.push(m);
       pumpQueue();
     }
   };
   worker.onerror = (e) => {
+    if (!sab) {
+      showLoadFailure();
+      return;
+    }
     $('err').textContent = 'ワーカーでエラーが発生しました: ' + (e.message || e.type);
   };
   // Tapping anywhere on the table except a selectable hand tile
@@ -1420,7 +1469,19 @@ function init() {
   });
   $('startBtn').disabled = true;
   $('startBtn').addEventListener('click', () => {
-    if (!worker || !sab) return;
+    if ($('startBtn').disabled || !worker || !sab) return;
+    $('startBtn').disabled = true;
+    gameId++;
+    msgQueue.length = 0;
+    clearTimeout(pumpTimer);
+    pumpTimer = null;
+    currentReq = null;
+    riichiArmed = false;
+    selIdx = -1;
+    selTime = 0;
+    hideCallBanner();
+    for (const cleanup of flightCleanups) cleanup();
+    pendingFlight = lastFlight = null;
     const seat = Math.floor(Math.random() * 3);
     const seed = Math.floor(Math.random() * 0x7fffffff);
     S = freshKyoku();
@@ -1433,8 +1494,7 @@ function init() {
     hideFinal(); hideBanner();
     render();
     setStatus('対局開始（あなたは P' + seat + '）');
-    $('startBtn').disabled = true;
-    worker.postMessage({ type: 'start', seed, seat });
+    worker.postMessage({ type: 'start', seed, seat, game_id: gameId });
   });
   $('logBtn').addEventListener('click', () => {
     if (!S || !S.fullLog) return;

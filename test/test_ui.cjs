@@ -139,12 +139,133 @@ const sandbox = {
   setTimeout,
   clearTimeout,
   requestAnimationFrame: (cb) => { cb(0); return 0; },
+  cancelAnimationFrame: () => {},
   TextEncoder,
   TextDecoder,
   SharedArrayBuffer,
 };
 vm.createContext(sandbox);
 vm.runInContext(m[1], sandbox, { filename: 'index.html.js' });
+
+async function checkWorkerMessages(failures) {
+  const source = fs.readFileSync(path.join(__dirname, '../web/game-worker.js'), 'utf8');
+  let worker;
+  let reloaded = false;
+  sandbox.window = {
+    crossOriginIsolated: true,
+    location: { reload: () => { reloaded = true; } },
+  };
+  const failureDom = {};
+  const failureContext = {
+    ...sandbox,
+    document: {
+      ...documentStub,
+      getElementById(id) { return failureDom[id] ||= new El('div'); },
+    },
+    Worker: class {
+      constructor() { throw new Error('Worker unavailable'); }
+    },
+  };
+  vm.runInNewContext(m[1] + '\ninit();', failureContext);
+  failureDom.reloadBtn.click();
+  if (!failureDom.startBtn.disabled || failureDom.reloadBtn.hidden !== false ||
+      !failureDom.status.textContent.includes('読み込みに失敗') ||
+      !failureDom.err.textContent.includes('再読み込み') || !reloaded) {
+    failures.push('R05: Worker constructor failure must show a working reload button');
+  }
+  reloaded = false;
+  const starts = [];
+  sandbox.Worker = class {
+    constructor() { worker = this; }
+    postMessage(message) { starts.push(message); }
+  };
+  vm.runInContext('init()', sandbox);
+  const run = (code) => vm.runInContext(code, sandbox);
+  const assert = (condition, message) => {
+    if (!condition) failures.push('C01: ' + message);
+  };
+  const receive = (message) => worker.onmessage({ data: message });
+  const event = (game, data) =>
+    receive({ game_id: game.game_id, type: 'event', data: JSON.stringify(data) });
+  const drain = () => run(`while (msgQueue.length || pumpTimer !== null) {
+    clearTimeout(pumpTimer); pumpTimer = null; pumpQueue();
+  }`);
+  let savedLog;
+  sandbox.Blob = Blob;
+  sandbox.URL = {
+    createObjectURL(blob) { savedLog = blob; return 'blob:test'; },
+    revokeObjectURL() {},
+  };
+  receive({ type: 'ready', sab: new SharedArrayBuffer(4096) });
+  byId.startBtn.click();
+  const oldGame = starts[0];
+  event(oldGame, { type: 'end_game', scores: [36000, 35000, 34000] });
+  byId.startBtn.click();
+  assert(byId.startBtn.disabled && starts.length === 1,
+    'end_game must keep replay disabled, even if clicked immediately');
+  event(oldGame, { type: 'fulllog', log: 'OLD LOG\n' });
+  drain();
+  assert(byId.startBtn.disabled && !byId.logBtn.disabled,
+    'the log must be available while replay still waits for result');
+  byId.logBtn.click();
+  assert(savedLog && await savedLog.text() === 'OLD LOG\n',
+    'the old log must be downloadable before replay');
+  event(oldGame, { type: 'result', violations: 0, fallbacks: 0 });
+  drain();
+  assert(!byId.startBtn.disabled, 'result must unlock replay');
+  run(`currentReq = { kind: 'draw' }; riichiArmed = true;
+    selIdx = 2; selTime = 123;
+    msgQueue.push({ type: 'event', data: '{"type":"fulllog","log":"QUEUED"}' });
+    pumpTimer = setTimeout(pumpQueue, 10000);
+    showCall('ポン');
+    onEvent({ type: 'tsumo', actor: S.me, pai: '1p' });
+    onEvent({ type: 'dahai', actor: S.me, pai: '1p', tsumogiri: true });`);
+  assert(run('flightCleanups.size > 0'), 'an active flight must exist before replay');
+  byId.startBtn.click();
+  const newGame = starts[1];
+  assert(newGame && newGame.game_id !== oldGame.game_id,
+    'replay must allocate a new game ID');
+  assert(run(`msgQueue.length === 0 && pumpTimer === null && currentReq === null &&
+    !riichiArmed && selIdx === -1 && selTime === 0 && callTimer === null &&
+    flightCleanups.size === 0 && !pendingFlight && !lastFlight &&
+    S.fullLog === null && !S.result`) && byId.logBtn.disabled,
+    'replay must reset queued messages, timers, request, selection and log');
+  if (newGame) {
+    event(oldGame, { type: 'fulllog', log: 'LATE OLD LOG' });
+    event(oldGame, { type: 'result', violations: 99, fallbacks: 99 });
+    const oldRequest = { kind: 'discard_response',
+      options: { pass: true }, context: { discarder: 1, pai: '1p' } };
+    receive({ game_id: oldGame.game_id, type: 'request',
+      data: JSON.stringify(oldRequest) });
+    event(newGame, { type: 'start_kyoku', scores: [35000, 35000, 35000],
+      honba: 0, kyotaku: 0, oya: 0, bakaze: 'E', kyoku: 1, dora_marker: 'E',
+      tehai: Array.from({ length: 3 }, () => Array(13).fill('1p')) });
+    drain();
+    assert(run(`S.myHand.length === 13 && S.fullLog === null &&
+      !S.result && currentReq === null`) && byId.logBtn.disabled &&
+      byId.startBtn.disabled, 'late old events and requests must be ignored');
+  }
+
+  const messages = [];
+  await vm.runInNewContext(source + '\nmodulePromise;', {
+    importScripts() {},
+    SharedArrayBuffer,
+    GameModule: () => Promise.reject(new Error('game.wasm unavailable')),
+    self: {
+      addEventListener() {},
+      postMessage(message) {
+        messages.push(message.type);
+        worker.onmessage({ data: message });
+      },
+    },
+  });
+  byId.reloadBtn.click();
+  if (messages.join() !== 'load_failed' || !byId.startBtn.disabled ||
+      byId.reloadBtn.hidden !== false || !reloaded ||
+      !byId.status.textContent.includes('読み込みに失敗')) {
+    failures.push('C10: WASM rejection must show failure and a working reload button');
+  }
+}
 
 /* ---------------- driver (runs in the page's context) ---------------- */
 const driver = String.raw`
@@ -307,7 +428,8 @@ function lastSent() {
   return o;
 }
 const drawReq = (opts, drawn) => onRequest({ kind: 'draw',
-  view: { drawn }, options: Object.assign({ discards: [], tsumo: false,
+  view: { drawn, self: S.me, riichi: S.riichi.slice() },
+  options: Object.assign({ discards: [], tsumo: false,
     nuki: false, ankan: [], kakan: [], kyushu: false }, opts) });
 const actBtn = (label) => $id('actions').children
   .find((b) => b.textContent === label);
@@ -342,11 +464,20 @@ onRequest({ kind: 'discard_response',
 sent = lastSent();
 assert(sent && sent.action === 'pass',
   'E3: no-calls should auto-pass a pon, got ' + JSON.stringify(sent));
-onRequest({ kind: 'discard_response',
-  context: { discarder: 1, pai: '5s' },
-  options: { ron: true, pon: true, daiminkan: false, pass: true } });
+const ronAndCalls = { kind: 'discard_response',
+  context: { discarder: 1, pai: '2p' },
+  options: { ron: true, pon: true, daiminkan: true, pass: true } };
+onRequest(ronAndCalls);
 assert(lastSent() === null && currentReq !== null,
   'E3: ron chance must stop even with no-calls ON (auto-win OFF)');
+assert(actBtn('ロン') && actBtn('パス') && !actBtn('ポン') && !actBtn('大明槓'),
+  'C9: no-calls hides both calls while leaving ron and pass');
+togBtn('noCalls').click();
+assert(actBtn('ポン') && actBtn('大明槓'),
+  'C9: switching no-calls off restores both calls on the pending request');
+togBtn('noCalls').click();
+assert(!actBtn('ポン') && !actBtn('大明槓') && lastSent() === null,
+  'C9: switching no-calls on hides both calls without answering ron');
 actBtn('パス').click();
 lastSent();
 
@@ -411,6 +542,63 @@ assert(lastSent() === null && currentReq !== null,
   'E9: riichi tsumo chance must stop when auto-win is OFF');
 actBtn('ツモ').click();
 lastSent();
+
+/* ---- C03: riichi with ankan, only the drawn copy can be discarded ---- */
+S = freshKyoku(); S.me = 0;
+startKyoku(['1m','1m','1m','2p','3p','4p','3p','4p','5p','6p','7p','8p','5s']);
+// Leave the event-derived state behind the request snapshot.
+onRequest({ kind: 'draw', view: { self: 0, riichi: [true, false, false],
+  drawn: '1m' }, options: { discards: [{ pai: '1m', riichi: false }],
+  ankan: ['1m'], kakan: [] } });
+const ones = handTiles().filter((tile) => tile.children[0].src.includes('Man1'));
+const drawnOne = ones.find((tile) => tile.classList.contains('drawn'));
+assert(ones.length === 4 && drawnOne &&
+  ones.filter((tile) => tile.classList.contains('clickable')).length === 1 &&
+  drawnOne.classList.contains('clickable') && actBtn('暗槓 1m'),
+  'C03: only the drawn 1m should be clickable while ankan is offered');
+ones[0]?.click();
+assert(selectedIdx().length === 0 && lastSent() === null,
+  'C03: a concealed 1m must never be selected or discarded');
+$id('hand0').children.find((tile) => tile.classList.contains('drawn'))?.click();
+$id('hand0').children.find((tile) => tile.classList.contains('drawn'))?.click();
+sent = lastSent();
+assert(sent && sent.action === 'discard' && sent.pai === '1m',
+  'C03: clicking the drawn 1m twice sends discard 1m');
+
+/* ---- C04: self win reveal, red winning tile, double ron and reset ---- */
+S = freshKyoku(); S.me = 0;
+const waitHand = ['1m','1m','1m','3p','4p','6p','7p','8p','2s','3s','4s','6s','6s'];
+startKyoku(waitHand);
+const redWin = { type: 'hora_detail', actor: 0, han: 3, fu: 40,
+  yakuman: 0, tehai: waitHand, pai: '5pr' };
+const checkSelfWin = (label) => {
+  const tiles = imgSrcs($id('hand0'));
+  assert(tiles.length === 14 && tiles.filter((src) => src.includes('Pin5-Dora')).length === 1 &&
+    tiles[13].includes('Pin5-Dora') && handTiles()[13].classList.contains('drawn') &&
+    !handTiles().some((tile) => tile.classList.contains('clickable')),
+    'C04: ' + label + ' should separate exactly one red winning tile');
+};
+onEvent(redWin);
+onEvent({ type: 'hora', actor: 0, target: 2, pai: '5pr', deltas: [5200, 0, -5200] });
+checkSelfWin('self ron');
+onEvent({ ...redWin, actor: 1,
+  tehai: ['9m','9m','9m','1p','2p','3p','3p','4p','7s','8s','9s','7p','7p'] });
+onEvent({ type: 'hora', actor: 1, target: 2, pai: '5pr', deltas: [0, 5200, -5200] });
+onEvent({ type: 'hora_scores', scores: [40200, 40200, 24600] });
+checkSelfWin('double ron');
+assert(imgSrcs($id('handR')).length === 14 &&
+  imgSrcs($id('handR'))[13].includes('Pin5-Dora'),
+  'C04: the second ron winner should also reveal the winning tile');
+startKyoku(waitHand);
+assert(imgSrcs($id('hand0')).length === 13 &&
+  !handTiles().some((tile) => tile.classList.contains('drawn')) &&
+  imgSrcs($id('handR')).every((src) => src.includes('Back')),
+  'C04: the next kyoku must clear both reveals');
+onEvent({ type: 'tsumo', actor: 0, pai: '5pr' });
+onEvent(redWin);
+onEvent({ type: 'hora', actor: 0, target: 0, pai: '5pr',
+  deltas: [5200, -2600, -2600], scores: [40200, 32400, 32400] });
+checkSelfWin('self tsumo');
 
 /* ---- F: tile backs use the set's Back.svg; side-seat layout ---- */
 // (geometry of the meld stacks is verified separately by an
@@ -890,6 +1078,8 @@ const driver2 = String.raw`
     console.error('driver2 error:', e);
     process.exit(1);
   }
+
+  await checkWorkerMessages(failures);
 
 // CSS side of C/D: hand tiles carry no glow/frame at all (the
 // clickable and selected rules must not set a box-shadow), and no

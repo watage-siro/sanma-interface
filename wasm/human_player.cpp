@@ -68,18 +68,21 @@ ScoreContext playerScoreCtx(const View& v, bool tsumo, int winReds) {
     return c;
 }
 
-bool handCompleteOn(const View& v, int winType) {
-    const Counts closed = countsOf(v.hand);
-    const auto waits = shapeWaits(closed, (int)v.melds[v.self].size());
-    return std::find(waits.begin(), waits.end(), winType) != waits.end();
-}
-
 bool situationalWin(const View& v, int winType, bool tsumo) {
     // Rinshan / haitei / houtei / chankan as the only yaku: the hand
     // is complete and has a fu decomposition (engine evalWin path).
-    if (!handCompleteOn(v, winType)) return false;
+    // The wait check runs on the hand WITHOUT the winning tile:
+    // shapeWaits skips any type already held four times, so with
+    // the drawn tile still included, a fourth-copy draw (the win
+    // tile making four of a kind in the raw counts) never registers
+    // as a wait and the situational tsumo is never offered -- the
+    // engine judges the same hand on the drawn-reduced counts and
+    // accepts it (Codex interface audit A2).
     Counts closed = countsOf(v.hand);
     if (tsumo) closed[winType]--;
+    const auto waits = shapeWaits(closed, (int)v.melds[v.self].size());
+    if (std::find(waits.begin(), waits.end(), winType) == waits.end())
+        return false;
     ScoreContext ctx = playerScoreCtx(v, tsumo, 0);
     return fuForCompleteHand(closed, toScoreMelds(v.melds[v.self]),
                              winType, ctx) > 0;
@@ -292,24 +295,22 @@ Action HumanPlayer::onDraw(const View& v) {
     // offered. Offering them made the engine replace the answer
     // with a fallback discard (seed 2026, seat 0).
     //
-    // Under riichi the engine still allows nuki and ankan, but
-    // only when the wait set is preserved exactly (the riichi-kan
-    // rule in legalDrawAction, mirrored here): a nuki must leave
-    // the (hand - drawn) wait set unchanged when one North is
-    // removed (drawing the North itself trivially qualifies), and
-    // a riichi ankan must be made with the tile just drawn
-    // (okurikikan is prohibited) and keep the same waits with the
-    // kan counted as one more fixed meld.
+    // Under riichi the engine still allows nuki and ankan, under
+    // different conditions for each (legalDrawAction): a riichi
+    // ankan must be made with the tile just drawn (okurikikan is
+    // prohibited) and keep the same waits with the kan counted as
+    // one more fixed meld. A riichi nuki, by the confirmed rule
+    // (2026-12-10), may take ONLY the just-drawn North: the hand
+    // is locked, so a held North may not leave even when removing
+    // it would preserve the wait set. (An earlier version mirrored
+    // the ankan wait-preservation check for nuki as well and
+    // offered held-North nukis the engine rejects, degrading the
+    // answer to a tsumogiri fallback + violation -- Codex
+    // interface audit A1. The UI's auto-nuki sends through this
+    // same option flag, so it is fixed by the same condition.)
     const int meldSets = static_cast<int>(v.melds[v.self].size());
     bool canNuki = v.hasDrawn && hc[kNorth] > 0 && v.drawable > 0;
-    if (canNuki && inRiichi) {
-        Counts before = hc;
-        before[v.drawn.type]--;
-        Counts after = hc;
-        after[kNorth]--;
-        canNuki = shapeWaits(before, meldSets) ==
-                  shapeWaits(after, meldSets);
-    }
+    if (canNuki && inRiichi) canNuki = (v.drawn.type == kNorth);
     std::vector<int> ankans, kakans;
     if (v.hasDrawn && v.drawable > 0 && totalKans(v) < 4) {
         if (!inRiichi) {
@@ -424,9 +425,36 @@ Action HumanPlayer::onDiscard(const View& v, int discarder, PhysTile tile,
     const Counts hc = countsOf(v.hand);
     const bool canRon =
         ronWin(v, tile, /*situational=*/v.drawable == 0) && !isFuriten(v);
-    const bool canPon = !v.riichi[v.self] && hc[tile.type] >= 2;
+    // Suukaikan: when the fourth kan is split across 2+ players,
+    // the engine aborts the kyoku at the first discard resolution
+    // after it (ron alone is still processed; calls are dropped
+    // before the pon / daiminkan step). So while that abort is
+    // pending, offering a call only invites an answer that can
+    // never take effect. The pending state is exactly "four kans
+    // on the table, not all by one player" at a discard response:
+    // the abort fires at that first resolution, so no later
+    // discard response can ever observe it (Codex audit A4).
+    bool suukaikanPending = false;
+    if (totalKans(v) == 4) {
+        std::array<int, 3> kansBy{};
+        for (int p = 0; p < 3; ++p)
+            for (const auto& m : v.melds[p])
+                if (m.kind == MeldKind::Ankan ||
+                    m.kind == MeldKind::Kakan ||
+                    m.kind == MeldKind::Daiminkan)
+                    ++kansBy[p];
+        suukaikanPending =
+            kansBy[0] != 4 && kansBy[1] != 4 && kansBy[2] != 4;
+    }
+    // Pon needs the same drawable() > 0 condition as daiminkan:
+    // the engine's legalPon refuses every call on the final
+    // discard (haitei responses are ron-only), and an offered pon
+    // there degraded to a recorded fallback (Codex audit A3).
+    const bool canPon = !v.riichi[v.self] && hc[tile.type] >= 2 &&
+                        v.drawable > 0 && !suukaikanPending;
     const bool canDaiminkan = !v.riichi[v.self] && hc[tile.type] >= 3 &&
-                              totalKans(v) < 4 && v.drawable > 0;
+                              totalKans(v) < 4 && v.drawable > 0 &&
+                              !suukaikanPending;
     if (!canRon && !canPon && !canDaiminkan) return Action{}; // auto-pass
 
     json opts;

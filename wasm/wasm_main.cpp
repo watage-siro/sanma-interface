@@ -144,10 +144,6 @@ public:
 
     void process(const json& e) {
         const std::string type = e.value("type", std::string());
-        // The chankan window lasts exactly until the next event
-        // that is not the hora it may produce.
-        if (type != "hora" && type != "ankan" && type != "kakan")
-            chankanActor_ = -1;
         if (type == "start_kyoku") resetKyoku(e);
         else if (type == "tsumo") onTsumo(e);
         else if (type == "dahai") onDahai(e);
@@ -199,8 +195,6 @@ private:
         callsMade_ = 0;
         drawable_ = 55; // 108 - 14 dead wall - 39 dealt
         rinshanPending_ = -1;
-        chankanActor_ = -1;
-        chankanKakan_ = false;
     }
 
     void setScores(const json& e) {
@@ -221,9 +215,15 @@ private:
         if (fromRinshan) {
             rinshanPending_ = -1;
         } else {
-            --drawable_;
             ++liveDraws_[a];
         }
+        // The engine's drawable() is liveEnd - drawPtr: a rinshan
+        // draw consumes the live wall's tail, so the count drops
+        // on EVERY draw. Counting only live draws left drawable_
+        // high by the number of kan / nuki replacement draws, and
+        // haitei / houtei were never recognised in such a kyoku
+        // (Codex interface audit B5).
+        --drawable_;
         const PhysTile drawnTile = parsePaiName(e.value("pai", ""));
         hand_[a].push_back(drawnTile);
         drawn_[a] = drawnTile;
@@ -293,8 +293,6 @@ private:
         ++callsMade_;
         clearIppatsuAll();
         rinshanPending_ = a;
-        chankanActor_ = a;
-        chankanKakan_ = false;
     }
 
     void onKakan(const json& e) {
@@ -316,8 +314,6 @@ private:
         ++callsMade_;
         clearIppatsuAll();
         rinshanPending_ = a;
-        chankanActor_ = a;
-        chankanKakan_ = true;
     }
 
     void onNuki(const json& e) {
@@ -331,6 +327,13 @@ private:
         rinshanPending_ = a;
     }
 
+    bool hasPonOf(int p, int type) const {
+        for (const auto& m : melds_[p])
+            if (m.kind == MeldKind::Pon && m.calledType == type)
+                return true;
+        return false;
+    }
+
     void onHora(const json& e) {
         const int w = e.value("actor", -1);
         const int t = e.value("target", -1);
@@ -340,9 +343,16 @@ private:
 
         Sit sit = Sit::None;
         if (tsumo) sit = lastSit_[w];
-        else if (win.type == sanma::kNorth) sit = Sit::None; // nuki ron
-        else if (chankanActor_ == t && chankanKakan_) sit = Sit::Chankan;
-        else if (drawable_ == 0) sit = Sit::Houtei;
+        else if (hasDrawn_[t]) {
+            // The engine resolves robbery before emitting a kan or
+            // nukidora event. A pending draw and a matching pon mark
+            // kakan robbery. Ankan and nuki robbery give no situational
+            // yaku, and all three actions require a drawable tile.
+            if (hasPonOf(t, win.type)) sit = Sit::Chankan;
+        } else if (drawable_ == 0) {
+            // A dahai clears the pending draw, including a North dahai.
+            sit = Sit::Houtei;
+        }
 
         Counts closed = countsOf(hand_[w]);
         if (tsumo && win.type >= 0) closed[win.type]--;
@@ -384,7 +394,18 @@ private:
                 Counts full = fullCounts(hand_[w], melds_[w]);
                 if (!tsumo) full[win.type]++;
                 int dora = redFives + nuki_[w];
-                for (int ind : doraInd_) dora += full[doraFromIndicator(ind)];
+                for (int ind : doraInd_) {
+                    const int type = doraFromIndicator(ind);
+                    dora += full[type];
+                    // When an indicator points at North (a West
+                    // indicator), the nukied Norths also scan as
+                    // indicator dora, on top of the flat nukidora
+                    // bonus already counted above: the engine's
+                    // countDoraAll stacks both, the tracker used
+                    // to drop the second term (Codex audit B8).
+                    if (type == sanma::kNorth)
+                        dora += nuki_[w];
+                }
                 fu = f;
                 han = 1 + dora;
             }
@@ -462,8 +483,6 @@ private:
     int callsMade_ = 0;
     int drawable_ = 55;
     int rinshanPending_ = -1;
-    int chankanActor_ = -1;
-    bool chankanKakan_ = false;
 };
 
 // streambuf that forwards the engine log to JS, one line at a time,
