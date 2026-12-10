@@ -88,8 +88,22 @@ bool situationalWin(const View& v, int winType, bool tsumo) {
 bool tsumoWin(const View& v) {
     if (!v.hasDrawn) return false;
     const Counts c = countsOf(v.hand);
-    if (static_cast<int>(v.hand.size()) % 3 != 2 || shantenFast(c) != -1)
-        return false;
+    if (static_cast<int>(v.hand.size()) % 3 != 2) return false;
+    // Completeness gate. shantenFast() targets a full 4-set hand,
+    // so on the closed part of a melded hand (11/8/5 tiles) it can
+    // never return -1: no open hand was ever offered tsumo, and the
+    // scoreHand check below never ran (2026-12-10 report: honitsu +
+    // hatsu pon hand drew its winning tile, no tsumo button). With
+    // melds, the closed part only needs (4 - melds) sets + a pair,
+    // and chiitoi / kokushi completions are impossible with melds,
+    // so the standard-form check is sufficient there. Menzen keeps
+    // the shantenFast gate, which also covers chiitoi / kokushi.
+    const int meldSets = static_cast<int>(v.melds[v.self].size());
+    const bool complete =
+        meldSets == 0
+            ? shantenFast(c) == -1
+            : shantenStandardFor(c, 4 - meldSets) == -1;
+    if (!complete) return false;
     Counts closed = c;
     closed[v.drawn.type]--;
     ScoreContext ctx = playerScoreCtx(v, true, 0);

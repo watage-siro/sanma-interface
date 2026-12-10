@@ -31,6 +31,13 @@
 //     the wait set preserved -> offered and maps.
 //  9. Riichi ankan negative: the same four copies on an unrelated
 //     draw are okurikikan (prohibited) -> not offered.
+// 10. Regression: tsumo must be offered on an OPEN hand. The old
+//     completeness gate used shantenFast() on the closed counts
+//     alone; its 4-set target can never be met by an 11/8/5-tile
+//     closed part, so no melded hand was ever offered tsumo
+//     (2026-12-10 user report: honitsu + hatsu pon hand drew its
+//     winning tile and got no tsumo button). Ron was unaffected
+//     (no shanten gate on that path).
 
 #include <cstring>
 #include <iostream>
@@ -293,6 +300,86 @@ int main() {
               "riichi ankan not offered on an unrelated draw");
         CHECK(a.type == ActType::Discard && a.tileType == 22,
               "riichi tsumogiri answer maps in ankan-negative case");
+    }
+
+    // ---- scenario 10: tsumo offered on an open (pon) hand ----
+    {
+        // Closed part 1p 1p 2p 3p 3p 4p 5pr 7p 8p 9p + pon of hatsu:
+        // waits on 1p / 4p (11p pair, 234p, 345p, 789p, hatsu pon;
+        // honitsu + yakuhai hatsu).
+        auto openHand10 = [] {
+            return std::vector<PhysTile>{
+                {9, false}, {9, false}, {10, false}, {11, false},
+                {11, false}, {12, false}, {13, true}, {15, false},
+                {16, false}, {17, false}};
+        };
+        auto ponView = [&] {
+            View v = baseView();
+            v.hand = openHand10();
+            MeldState pon;
+            pon.kind = MeldKind::Pon;
+            pon.tiles = {{32, false}, {32, false}, {32, false}};
+            pon.from = 1;
+            pon.calledType = 32;
+            v.melds[0] = {pon};
+            v.liveDraws = 8;
+            v.ownDraws = 8;
+            return v;
+        };
+
+        // Draw the 4p wait -> tsumo offered and maps.
+        {
+            View v = ponView();
+            v.hand.push_back({12, false}); // drew 4p
+            v.hasDrawn = true;
+            v.drawn = {12, false};
+            g_nextAction = R"({"action":"tsumo"})";
+            Action a = human.onDraw(v);
+            json req = json::parse(g_lastRequest);
+            CHECK(req["options"]["tsumo"] == true,
+                  "tsumo offered on pon hand drawing 4p");
+            CHECK(a.type == ActType::Tsumo,
+                  "pon-hand tsumo answer maps to Tsumo action");
+        }
+        // Draw the 1p wait -> tsumo offered too.
+        {
+            View v = ponView();
+            v.hand.push_back({9, false}); // drew 1p
+            v.hasDrawn = true;
+            v.drawn = {9, false};
+            g_nextAction = R"({"action":"tsumo"})";
+            Action a = human.onDraw(v);
+            json req = json::parse(g_lastRequest);
+            CHECK(req["options"]["tsumo"] == true,
+                  "tsumo offered on pon hand drawing 1p");
+            CHECK(a.type == ActType::Tsumo,
+                  "pon-hand 1p tsumo answer maps to Tsumo action");
+        }
+        // Draw a non-winning tile (2p) -> tsumo NOT offered.
+        {
+            View v = ponView();
+            v.hand.push_back({10, false}); // drew 2p
+            v.hasDrawn = true;
+            v.drawn = {10, false};
+            g_nextAction = R"({"action":"discard","pai":"2p"})";
+            Action a = human.onDraw(v);
+            json req = json::parse(g_lastRequest);
+            CHECK(req["options"]["tsumo"] == false,
+                  "tsumo not offered on pon hand drawing 2p");
+            CHECK(a.type == ActType::Discard && a.tileType == 10,
+                  "pon-hand non-winning draw discards normally");
+        }
+        // Ron on the 4p wait was already offered (unaffected path).
+        {
+            View v = ponView();
+            g_nextAction = R"({"action":"ron"})";
+            Action a = human.onDiscard(v, 1, {12, false}, false);
+            json req = json::parse(g_lastRequest);
+            CHECK(req["options"]["ron"] == true,
+                  "ron offered on pon hand facing 4p");
+            CHECK(a.type == ActType::Ron,
+                  "pon-hand ron answer maps to Ron action");
+        }
     }
 
     // ---- scenario 3: useless tile -> silent auto-pass ----
