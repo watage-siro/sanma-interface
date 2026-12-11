@@ -52,6 +52,21 @@ PhysTile parsePai(const std::string& s) {
 }
 
 // ------------------------------------------------------------------
+// Furiten (mirrors the sim helper removed in D01-2 chunk 6 when the
+// bot side moved to the legal API; HumanPlayer still re-checks
+// legality locally -- D01 debt, to be replaced by the shared
+// legalActions API when that migration reaches the interface)
+// ------------------------------------------------------------------
+
+bool isFuriten(const View& v) {
+    if (v.selfTempFuriten || v.selfRiichiFuriten) return true;
+    const Counts closed = countsOf(v.hand);
+    for (int t : shapeWaits(closed, (int)v.melds[v.self].size()))
+        if (v.discardCounts[v.self][t] > 0) return true;
+    return false;
+}
+
+// ------------------------------------------------------------------
 // Win detection (mirrors sim/players.cpp playerScoreCtx / tsumoWin /
 // ronWin, plus the engine's situational fu path)
 // ------------------------------------------------------------------

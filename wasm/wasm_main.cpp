@@ -555,8 +555,13 @@ private:
 extern "C" void start_game(int seed, int humanSeat) {
     if (humanSeat < 0 || humanSeat > 2) humanSeat = 0;
     HumanPlayer human;
-    EvPlayer evA(evSimProfile());
-    EvPlayer evB(evSimProfile());
+    // Bot swap 2026-12-11: defense ON (user decision). The profile
+    // is otherwise the shipped simulator preset (tier caps, cap6,
+    // common-T horizon default-on in the engine).
+    EvProfile botProfile = evSimProfile();
+    botProfile.defense = true;
+    EvPlayer evA(botProfile);
+    EvPlayer evB(botProfile);
     std::array<Player*, 3> lineup{};
     lineup[humanSeat] = &human;
     int slot = 0;
