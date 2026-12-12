@@ -4,7 +4,7 @@
 //
 //   g++ -std=c++17 -I<sanma>/engine -I<sanma>/sim -I<sanma>/third_party
 //       -Iwasm <sanma>/engine/shanten.cpp <sanma>/engine/score.cpp
-//       <sanma>/engine/ev.cpp
+//       <sanma>/engine/legal.cpp
 //       wasm/human_player.cpp test/test_options.cpp -o build/test_options
 //
 // Scenarios:

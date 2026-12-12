@@ -16,7 +16,7 @@ SANMA=${SANMA_AI_DIR:-$HOME/workspace/sanma-ai}
 # point SANMA_AI_DIR at a clean checkout of a committed SHA for
 # distribution builds (see docs/build-record-*.md).
 SRCS="$SANMA/engine/shanten.cpp $SANMA/engine/score.cpp $SANMA/engine/ev.cpp
-      $SANMA/engine/legal.cpp
+      $SANMA/engine/legal.cpp $SANMA/engine/nuki_value.cpp
       $SANMA/engine/defense.cpp $SANMA/engine/defense_select.cpp
       $SANMA/sim/engine.cpp $SANMA/sim/players.cpp
       wasm/human_player.cpp wasm/wasm_main.cpp wasm/analyze.cpp"

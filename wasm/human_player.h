@@ -7,14 +7,13 @@
 // a choice (ron / pon / kan) and auto-pass otherwise, so the game
 // does not stop on every opponent discard.
 //
-// Legality of the offered options mirrors the engine's own checks
-// (sim/engine.cpp legalDrawAction / legalRon / legalPon /
-// legalDaiminkan) using the same scoreHand-based win detection as
-// the shipped bots (sim/players.cpp). One known gap, shared with
-// the bots: an ippatsu-only tsumo is not offered, because the View
-// does not expose the ippatsu window. Rinshan / haitei / houtei /
-// chankan as the sole yaku ARE offered via fuForCompleteHand,
-// mirroring the engine's situational-win path.
+// Legality of the offered options comes from the engine's shared
+// legal API (engine/legal.h legalActions over legalStateFor(View),
+// D01 single source of truth); HumanPlayer only expands type-keyed
+// actions to physical tiles and applies the caller-side four-kan
+// abort masking. One known gap, shared with the bots: an
+// ippatsu-only tsumo is not offered, because the View does not
+// expose the ippatsu window.
 
 #include "sim_types.h"
 

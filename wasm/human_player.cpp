@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "legal.h"
 #include "score.h"
 #include "shanten.h"
 
@@ -52,112 +53,44 @@ PhysTile parsePai(const std::string& s) {
 }
 
 // ------------------------------------------------------------------
-// Furiten (mirrors the sim helper removed in D01-2 chunk 6 when the
-// bot side moved to the legal API; HumanPlayer still re-checks
-// legality locally -- D01 debt, to be replaced by the shared
-// legalActions API when that migration reaches the interface)
+// Offered options: single source of truth is the engine legal API
+// (D01). HumanPlayer only expands the type-keyed legal actions to
+// the physical tiles the UI presents, plus the caller-side
+// four-kan abort masking the API leaves to callers (legal.h).
 // ------------------------------------------------------------------
 
-bool isFuriten(const View& v) {
-    if (v.selfTempFuriten || v.selfRiichiFuriten) return true;
-    const Counts closed = countsOf(v.hand);
-    for (int t : shapeWaits(closed, (int)v.melds[v.self].size()))
-        if (v.discardCounts[v.self][t] > 0) return true;
-    return false;
-}
+struct Offered {
+    std::set<int> discardTypes, riichiTypes, ankans, kakans;
+    bool tsumo = false, ron = false, pon = false, daiminkan = false;
+    bool nuki = false, kyushu = false;
+};
 
-// ------------------------------------------------------------------
-// Win detection (mirrors sim/players.cpp playerScoreCtx / tsumoWin /
-// ronWin, plus the engine's situational fu path)
-// ------------------------------------------------------------------
-
-ScoreContext playerScoreCtx(const View& v, bool tsumo, int winReds) {
-    ScoreContext c;
-    c.seatWind = v.seatWind();
-    c.roundWind = v.roundWind;
-    c.tsumo = tsumo;
-    c.riichi = v.riichi[v.self] ? (v.dblRiichi[v.self] ? 2 : 1) : 0;
-    c.doraIndicators = v.doraIndicators;
-    c.nukidora = v.nuki[v.self];
-    c.redFives = redsOf(v.hand) + redsOfMelds(v.melds[v.self]) + winReds;
-    return c;
-}
-
-bool situationalWin(const View& v, int winType, bool tsumo) {
-    // Rinshan / haitei / houtei / chankan as the only yaku: the hand
-    // is complete and has a fu decomposition (engine evalWin path).
-    // The wait check runs on the hand WITHOUT the winning tile:
-    // shapeWaits skips any type already held four times, so with
-    // the drawn tile still included, a fourth-copy draw (the win
-    // tile making four of a kind in the raw counts) never registers
-    // as a wait and the situational tsumo is never offered -- the
-    // engine judges the same hand on the drawn-reduced counts and
-    // accepts it (Codex interface audit A2).
-    Counts closed = countsOf(v.hand);
-    if (tsumo) closed[winType]--;
-    const auto waits = shapeWaits(closed, (int)v.melds[v.self].size());
-    if (std::find(waits.begin(), waits.end(), winType) == waits.end())
-        return false;
-    ScoreContext ctx = playerScoreCtx(v, tsumo, 0);
-    return fuForCompleteHand(closed, toScoreMelds(v.melds[v.self]),
-                             winType, ctx) > 0;
-}
-
-bool tsumoWin(const View& v) {
-    if (!v.hasDrawn) return false;
-    const Counts c = countsOf(v.hand);
-    if (static_cast<int>(v.hand.size()) % 3 != 2) return false;
-    // Completeness gate. shantenFast() targets a full 4-set hand,
-    // so on the closed part of a melded hand (11/8/5 tiles) it can
-    // never return -1: no open hand was ever offered tsumo, and the
-    // scoreHand check below never ran (2026-12-10 report: honitsu +
-    // hatsu pon hand drew its winning tile, no tsumo button). With
-    // melds, the closed part only needs (4 - melds) sets + a pair,
-    // and chiitoi / kokushi completions are impossible with melds,
-    // so the standard-form check is sufficient there. Menzen keeps
-    // the shantenFast gate, which also covers chiitoi / kokushi.
-    const int meldSets = static_cast<int>(v.melds[v.self].size());
-    const bool complete =
-        meldSets == 0
-            ? shantenFast(c) == -1
-            : shantenStandardFor(c, 4 - meldSets) == -1;
-    if (!complete) return false;
-    Counts closed = c;
-    closed[v.drawn.type]--;
-    ScoreContext ctx = playerScoreCtx(v, true, 0);
-    if (v.liveDraws == 1 && v.callsMade == 0) {
-        ctx.tenhou = (v.self == v.dealer);
-        ctx.chiihou = (v.self != v.dealer);
+Offered offeredActions(const View& v, const WindowContext& w) {
+    Offered o;
+    for (const auto& a : legalActions(legalStateFor(v), w)) {
+        switch (a.kind) {
+            case LegalActionKind::Discard:
+                o.discardTypes.insert(a.tileType);
+                break;
+            case LegalActionKind::Riichi:
+                o.riichiTypes.insert(a.tileType);
+                break;
+            case LegalActionKind::Ankan:
+                o.ankans.insert(a.tileType);
+                break;
+            case LegalActionKind::Kakan:
+                o.kakans.insert(a.tileType);
+                break;
+            case LegalActionKind::Tsumo: o.tsumo = true; break;
+            case LegalActionKind::Ron: o.ron = true; break;
+            case LegalActionKind::Pon: o.pon = true; break;
+            case LegalActionKind::Daiminkan: o.daiminkan = true; break;
+            case LegalActionKind::Nuki: o.nuki = true; break;
+            case LegalActionKind::Kyushu: o.kyushu = true; break;
+            case LegalActionKind::Pass: break;
+        }
     }
-    ScoreResult r = scoreHand(closed, toScoreMelds(v.melds[v.self]),
-                              v.drawn.type, ctx);
-    if (r.win) return true;
-    if (v.drawnFromRinshan || v.drawable == 0)
-        return situationalWin(v, v.drawn.type, true);
-    return false;
-}
-
-bool ronWin(const View& v, PhysTile tile, bool situational) {
-    if (static_cast<int>(v.hand.size()) % 3 != 1) return false;
-    ScoreContext ctx = playerScoreCtx(v, false, tile.red ? 1 : 0);
-    ScoreResult r = scoreHand(countsOf(v.hand),
-                              toScoreMelds(v.melds[v.self]), tile.type, ctx);
-    if (r.win && !r.yaku.empty()) return true;
-    if (situational) return situationalWin(v, tile.type, false);
-    return false;
-}
-
-bool kokushiWin(const View& v, int tileType) {
-    if (static_cast<int>(v.hand.size()) % 3 != 1 ||
-        !v.melds[v.self].empty())
-        return false;
-    ScoreContext ctx = playerScoreCtx(v, false, 0);
-    ScoreResult r =
-        scoreHand(countsOf(v.hand), {}, tileType, ctx);
-    if (!r.win || r.yakuman == 0) return false;
-    for (const auto& y : r.yaku)
-        if (y.name.rfind("kokushi", 0) == 0) return true;
-    return false;
+    return o;
 }
 
 int totalKans(const View& v) {
@@ -267,93 +200,31 @@ Action makeDiscard(ActType t, PhysTile tile) {
 // ------------------------------------------------------------------
 
 Action HumanPlayer::onDraw(const View& v) {
-    const Counts hc = countsOf(v.hand);
     const bool inRiichi = v.riichi[v.self];
+    WindowContext window;
+    window.window = DecisionWindow::Draw;
+    const Offered o = offeredActions(v, window);
 
-    // Discard candidates as distinct physical tiles (type + red).
+    // Discard candidates as distinct physical tiles (type + red),
+    // expanding the legal discard types. Under riichi the hand is
+    // locked, so only the drawn instance itself is offered even
+    // when the hand holds another copy of the same type.
     std::vector<PhysTile> discards;
     {
         std::set<std::pair<int, bool>> seen;
         for (const auto& t : v.hand) {
+            if (!o.discardTypes.count(t.type)) continue;
             if (inRiichi && !(t == v.drawn)) continue;
-            if (!v.hasDrawn && v.ponCalledType >= 0 &&
-                t.type == v.ponCalledType)
-                continue;
             if (seen.insert({t.type, t.red}).second)
                 discards.push_back(t);
         }
     }
-    // Riichi-capable discard types (engine legalDrawAction Riichi).
-    // Nukidora does NOT open the hand (it is an ankan for menzen
-    // purposes), so any number of prior nukis is fine -- the engine
-    // check has no nuki condition. (An earlier version required
-    // nuki == 0 here, which silently barred riichi for the rest of
-    // the kyoku after a single nukidora.)
-    std::set<int> riichiTypes;
-    if (!inRiichi && v.menzen() && v.scores[v.self] >= 1000 &&
-        v.drawable >= 3) {
-        for (int t = 0; t < kTileTypes; ++t) {
-            if (hc[t] == 0) continue;
-            Counts after = hc;
-            after[t]--;
-            const int s = v.melds[v.self].empty()
-                              ? shantenFast(after)
-                              : shantenStandardFor(
-                                    after, 4 - (int)v.melds[v.self].size());
-            if (s == 0) riichiTypes.insert(t);
-        }
-    }
-    const bool canTsumo = tsumoWin(v);
-    // Nuki and both kans are draw-turn actions: in the post-pon
-    // window (hasDrawn == false) the engine requires a discard
-    // (legalDrawAction rejects them there), so they must not be
-    // offered. Offering them made the engine replace the answer
-    // with a fallback discard (seed 2026, seat 0).
-    //
-    // Under riichi the engine still allows nuki and ankan, under
-    // different conditions for each (legalDrawAction): a riichi
-    // ankan must be made with the tile just drawn (okurikikan is
-    // prohibited) and keep the same waits with the kan counted as
-    // one more fixed meld. A riichi nuki, by the confirmed rule
-    // (2026-12-10), may take ONLY the just-drawn North: the hand
-    // is locked, so a held North may not leave even when removing
-    // it would preserve the wait set. (An earlier version mirrored
-    // the ankan wait-preservation check for nuki as well and
-    // offered held-North nukis the engine rejects, degrading the
-    // answer to a tsumogiri fallback + violation -- Codex
-    // interface audit A1. The UI's auto-nuki sends through this
-    // same option flag, so it is fixed by the same condition.)
-    const int meldSets = static_cast<int>(v.melds[v.self].size());
-    bool canNuki = v.hasDrawn && hc[kNorth] > 0 && v.drawable > 0;
-    if (canNuki && inRiichi) canNuki = (v.drawn.type == kNorth);
-    std::vector<int> ankans, kakans;
-    if (v.hasDrawn && v.drawable > 0 && totalKans(v) < 4) {
-        if (!inRiichi) {
-            for (int t = 0; t < kTileTypes; ++t)
-                if (hc[t] == 4) ankans.push_back(t);
-        } else if (hc[v.drawn.type] == 4) {
-            // Riichi ankan: only with the drawn tile, waits intact.
-            const int t = v.drawn.type;
-            Counts before = hc;
-            before[v.drawn.type]--;
-            Counts after = hc;
-            after[t] -= 4;
-            if (shapeWaits(before, meldSets) ==
-                shapeWaits(after, meldSets + 1))
-                ankans.push_back(t);
-        }
-        for (const auto& m : v.melds[v.self])
-            if (m.kind == MeldKind::Pon && hc[m.tiles[0].type] > 0)
-                kakans.push_back(m.tiles[0].type);
-    }
-    bool canKyushu = false;
-    if (v.hasDrawn && v.liveDraws == 1 && v.callsMade == 0) {
-        int kinds = 0;
-        for (int t = 0; t < kTileTypes; ++t)
-            if (hc[t] > 0 && (t >= 27 || t % 9 == 0 || t % 9 == 8))
-                ++kinds;
-        canKyushu = kinds >= 9;
-    }
+    const std::set<int>& riichiTypes = o.riichiTypes;
+    const bool canTsumo = o.tsumo;
+    const bool canNuki = o.nuki;
+    const std::vector<int> ankans(o.ankans.begin(), o.ankans.end());
+    const std::vector<int> kakans(o.kakans.begin(), o.kakans.end());
+    const bool canKyushu = o.kyushu;
 
     json opts;
     json dj = json::array();
@@ -437,9 +308,13 @@ Action HumanPlayer::onDraw(const View& v) {
 
 Action HumanPlayer::onDiscard(const View& v, int discarder, PhysTile tile,
                               bool riichiDeclaration) {
-    const Counts hc = countsOf(v.hand);
-    const bool canRon =
-        ronWin(v, tile, /*situational=*/v.drawable == 0) && !isFuriten(v);
+    WindowContext window;
+    window.window = DecisionWindow::DiscardResponse;
+    window.tileType = tile.type;
+    window.tileRed = tile.red;
+    window.riichiDeclaration = riichiDeclaration;
+    const Offered o = offeredActions(v, window);
+    const bool canRon = o.ron;
     // Suukaikan: when the fourth kan is split across 2+ players,
     // the engine aborts the kyoku at the first discard resolution
     // after it (ron alone is still processed; calls are dropped
@@ -461,15 +336,11 @@ Action HumanPlayer::onDiscard(const View& v, int discarder, PhysTile tile,
         suukaikanPending =
             kansBy[0] != 4 && kansBy[1] != 4 && kansBy[2] != 4;
     }
-    // Pon needs the same drawable() > 0 condition as daiminkan:
-    // the engine's legalPon refuses every call on the final
-    // discard (haitei responses are ron-only), and an offered pon
-    // there degraded to a recorded fallback (Codex audit A3).
-    const bool canPon = !v.riichi[v.self] && hc[tile.type] >= 2 &&
-                        v.drawable > 0 && !suukaikanPending;
-    const bool canDaiminkan = !v.riichi[v.self] && hc[tile.type] >= 3 &&
-                              totalKans(v) < 4 && v.drawable > 0 &&
-                              !suukaikanPending;
+    // The legal API covers the drawable() > 0 condition (haitei
+    // responses are ron-only, Codex audit A3); only the suukaikan
+    // masking above stays caller-side.
+    const bool canPon = o.pon && !suukaikanPending;
+    const bool canDaiminkan = o.daiminkan && !suukaikanPending;
     if (!canRon && !canPon && !canDaiminkan) return Action{}; // auto-pass
 
     json opts;
@@ -514,14 +385,12 @@ Action HumanPlayer::onDiscard(const View& v, int discarder, PhysTile tile,
 
 Action HumanPlayer::onKan(const View& v, int actor, KanWindow kind,
                           int tileType) {
-    bool canRon = false;
-    if (!isFuriten(v)) {
-        if (kind == KanWindow::Kakan)
-            canRon = ronWin(v, PhysTile{tileType, false},
-                            /*situational=*/true);
-        else
-            canRon = kokushiWin(v, tileType);
-    }
+    WindowContext window;
+    window.window = DecisionWindow::KanResponse;
+    window.tileType = tileType;
+    window.kan = kind == KanWindow::Kakan ? KanKind::Kakan
+                                           : KanKind::Ankan;
+    const bool canRon = offeredActions(v, window).ron;
     if (!canRon) return Action{};
 
     json req;
@@ -545,9 +414,9 @@ Action HumanPlayer::onKan(const View& v, int actor, KanWindow kind,
 }
 
 Action HumanPlayer::onNuki(const View& v, int actor) {
-    const PhysTile north{kNorth, false};
-    const bool canRon = ronWin(v, north, /*situational=*/false) &&
-                        !isFuriten(v);
+    WindowContext window;
+    window.window = DecisionWindow::NukiResponse;
+    const bool canRon = offeredActions(v, window).ron;
     if (!canRon) return Action{};
 
     json req;
