@@ -352,11 +352,13 @@ async function checkWorkerMessages(failures) {
   byId.prevDecision.click();
   assert(run('replay.pos === 12'), '<< returns to the decision');
   // Long-press repeat on the step buttons: press steps once, the
-  // trailing click is suppressed, holding repeats fast, release
-  // stops it.
+  // trailing click is suppressed, holding only starts repeating
+  // after the 2s lag, then repeats fast, release stops it.
   const press = (el, type) =>
     (el._listeners[type] || []).forEach(fn => fn({ preventDefault() {} }));
   const sleep = ms => new Promise(r => setTimeout(r, ms));
+  assert(run('REPEAT_DELAY_MS === 2000 && REPEAT_INTERVAL_MS === 50'),
+    'repeat lag 2s, interval 50ms');
   press(byId.nextEvent, 'pointerdown');
   assert(run('replay.pos === 13'), 'press steps once');
   press(byId.nextEvent, 'pointerup');
@@ -364,9 +366,12 @@ async function checkWorkerMessages(failures) {
   assert(run('replay.pos === 13'), 'trailing click suppressed');
   await sleep(20);
   press(byId.nextEvent, 'pointerdown');
-  await sleep(460);
+  await sleep(600);
+  assert(run('replay.pos === 14'),
+    'no repeat before the 2s lag, pos=' + run('replay.pos'));
+  await sleep(1700);
   const heldPos = run('replay.pos');
-  assert(heldPos >= 16, 'holding repeats fast, pos=' + heldPos);
+  assert(heldPos >= 16, 'holding past the lag repeats fast, pos=' + heldPos);
   press(byId.nextEvent, 'pointerup');
   await sleep(160);
   assert(run('replay.pos') === heldPos, 'release stops the repeat');
@@ -519,7 +524,8 @@ assert(srcs[srcs.length - 1].includes('Sou4'),
 const panelA = $id('winPanel').innerHTML;
 assert($id('winPanel').style.display === 'flex',
   'A: win panel should be up');
-assert(panelA.includes('40符3飜 8000点'), 'A: panel title: ' + panelA);
+assert(panelA.includes('40符3飜 8000点') && !panelA.includes('∀'),
+  'A: ron title is the plain total, no ∀: ' + panelA);
 assert(panelA.includes('役牌 發') && panelA.includes('ドラ') &&
   panelA.includes('2飜'), 'A: yaku + dora rows: ' + panelA);
 assert(panelA.includes('ロン（放銃') && panelA.includes('+8000') &&
@@ -548,7 +554,8 @@ srcs = imgSrcs($id('handL'));
 assert(srcs.length === 14 && srcs.every((s) => !s.includes('Back')),
   'A2: tsumo winner hand should be revealed (14 tiles), got ' + srcs.length);
 const panelA2 = $id('winPanel').innerHTML;
-assert(panelA2.includes('役満 24000点∀'), 'A2: yakuman tsumo title: ' + panelA2);
+assert(panelA2.includes('役満 8000-16000') && !panelA2.includes('∀'),
+  'A2: ko yakuman tsumo split title, no ∀: ' + panelA2);
 assert(panelA2.includes('国士無双'), 'A2: yakuman yaku row: ' + panelA2);
 assert($id('banner').textContent === 'ツモ',
   'A2: ツモ word shown before the panel, got ' + $id('banner').textContent);
@@ -1210,7 +1217,8 @@ onEvent({ type: 'hora_detail', actor: 0, han: 5, fu: 30, yakuman: 0,
 const dwellM = onEvent({ type: 'hora', actor: 0, target: 0, pai: 'C',
   deltas: [8000, -4000, -4000], scores: [43000, 31000, 31000] });
 const panelM = $id('winPanel').innerHTML;
-assert(panelM.includes('満貫 8000点∀'), 'M: mangan tsumo title: ' + panelM);
+assert(panelM.includes('満貫 4000点∀'),
+  'M: dealer mangan tsumo is per-payer + ∀: ' + panelM);
 assert(['立直','一発','門前清自摸和','ドラ','赤ドラ'].every((x) => panelM.includes(x)),
   'M: yaku/dora rows: ' + panelM);
 assert(dwellM === WIN_DWELL_MS && WIN_PANEL_DELAY_MS === 1500 &&
@@ -1220,13 +1228,13 @@ assert(dwellM === WIN_DWELL_MS && WIN_PANEL_DELAY_MS === 1500 &&
 startKyoku(HAND13);
 assert($id('winPanel').style.display === 'none',
   'M: panel clears at the next kyoku');
-// Nagashi mangan gets the same panel.
+// Nagashi mangan gets the same panel (ko nagashi: 2000-4000).
 const dwellN = onEvent({ type: 'ryukyoku', reason: 'nagashi mangan',
-  nagashi: 1, deltas: [-4000, 8000, -4000], scores: [31000, 43000, 31000] });
+  nagashi: 1, deltas: [-4000, 6000, -2000], scores: [31000, 41000, 33000] });
 const panelN = $id('winPanel').innerHTML;
 assert($id('winPanel').style.display === 'flex' &&
-  panelN.includes('流し満貫 8000点∀') && panelN.includes('+8000'),
-  'M: nagashi panel: ' + panelN);
+  panelN.includes('流し満貫 2000-4000') && panelN.includes('+6000'),
+  'M: ko nagashi panel split notation: ' + panelN);
 assert(dwellN === WIN_DWELL_MS, 'M: nagashi dwell 6.3s, got ' + dwellN);
 assert($id('banner').textContent === '流し満貫',
   'M: 流し満貫 word shown before the panel, got ' + $id('banner').textContent);
@@ -1246,12 +1254,42 @@ assert($id('banner').textContent === 'AI 1 ロン\nAI 2 ロン',
 assert(($id('winPanel').innerHTML.match(/wp-title/g) || []).length === 2,
   'M: double ron panel has two blocks');
 startKyoku(HAND13);
+// Tsumo payment notation: ko winner shows the ko-dealer split
+// with no ∀, dealer winner shows per-payer + ∀, honba excluded.
+// (Dealer is seat 0 in startKyoku.)
+function tsumoPanel(actor, han, fu, scores, honba) {
+  startKyoku(HAND13);
+  if (honba) S.honba = honba;
+  onEvent({ type: 'hora_detail', actor, han, fu, yakuman: 0,
+    yaku: [{name:'riichi',han:1}], dora: 0, akadora: 0, nukidora: 0,
+    uradora: 0, tehai: HAND13, pai: 'C' });
+  onEvent({ type: 'hora', actor, target: actor, pai: 'C', scores });
+  return $id('winPanel').innerHTML;
+}
+assert(tsumoPanel(1, 6, 30, [29000, 44000, 32000]).includes('跳満 3000-6000'),
+  'M: ko haneman tsumo 3000-6000');
+assert(tsumoPanel(1, 5, 30, [31000, 41000, 33000]).includes('満貫 2000-4000'),
+  'M: ko mangan tsumo 2000-4000');
+assert(tsumoPanel(1, 3, 40, [32400, 38900, 33700]).includes('40符3飜 1300-2600'),
+  'M: ko 40fu3han tsumo 1300-2600');
+assert(tsumoPanel(0, 6, 30, [47000, 29000, 29000]).includes('跳満 6000点∀'),
+  'M: dealer haneman tsumo 6000点∀');
+// 2 honba: payers add 200 each, the title split is unchanged.
+assert(tsumoPanel(1, 6, 30, [28800, 44400, 31800], 2).includes('跳満 3000-6000'),
+  'M: honba stays out of the tsumo title');
+// Dealer nagashi mangan: per-payer + ∀.
+startKyoku(HAND13);
+onEvent({ type: 'ryukyoku', reason: 'nagashi mangan',
+  nagashi: 0, deltas: [8000, -4000, -4000], scores: [43000, 31000, 31000] });
+assert($id('winPanel').innerHTML.includes('流し満貫 4000点∀'),
+  'M: dealer nagashi 4000点∀: ' + $id('winPanel').innerHTML);
+startKyoku(HAND13);
 // Title tiers.
-assert(winTitle({han:6,fu:30}, 12000, false) === '跳満 12000点', 'M: haneman');
-assert(winTitle({han:4,fu:40}, 8000, false) === '満貫 8000点', 'M: kiriage-free mangan cap');
-assert(winTitle({han:13,fu:30,yakuman:1,kazoe:true}, 32000, true) === '数え役満 32000点∀',
+assert(winTitle({han:6,fu:30}, '12000点') === '跳満 12000点', 'M: haneman');
+assert(winTitle({han:4,fu:40}, '8000点') === '満貫 8000点', 'M: kiriage-free mangan cap');
+assert(winTitle({han:13,fu:30,yakuman:1,kazoe:true}, '8000-16000') === '数え役満 8000-16000',
   'M: kazoe yakuman');
-assert(winTitle({han:26,fu:0,yakuman:2}, 64000, false) === 'ダブル役満 64000点',
+assert(winTitle({han:26,fu:0,yakuman:2}, '64000点') === 'ダブル役満 64000点',
   'M: double yakuman');
 
 JSON.stringify(failures);

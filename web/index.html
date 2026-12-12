@@ -987,11 +987,14 @@ function showAnalysis({req_id, data}) {
   panel.textContent = lines.join('\n');
 }
 // Step buttons repeat while held: one step on press, then after
-// a short delay a fast repeat until release. The click that
-// follows a pointer press is suppressed (the press already
-// acted); a keyboard click still works. preventDefault +
-// -webkit-touch-callout:none keep iOS long-press selection /
-// callout out of the way.
+// a 2s hold a fast repeat until release (the long lag keeps a
+// deliberate tap-and-hold from running away; single taps still
+// step immediately). The click that follows a pointer press is
+// suppressed (the press already acted); a keyboard click still
+// works. preventDefault + -webkit-touch-callout:none keep iOS
+// long-press selection / callout out of the way.
+const REPEAT_DELAY_MS = 2000;
+const REPEAT_INTERVAL_MS = 50;
 function bindRepeat(id, fn) {
   const el = $(id);
   let delay = null, timer = null, suppress = false;
@@ -1009,8 +1012,8 @@ function bindRepeat(id, fn) {
       timer = setInterval(() => {
         if (el.disabled) { stop(); return; }
         fn();
-      }, 50);
-    }, 300);
+      }, REPEAT_INTERVAL_MS);
+    }, REPEAT_DELAY_MS);
   });
   for (const t of ['pointerup', 'pointercancel', 'pointerleave'])
     el.addEventListener(t, stop);
@@ -1342,9 +1345,10 @@ function applyEvent(e) {
         const deltas = e.deltas || [0, 0, 0];
         const finalScores = e.scores ? e.scores.slice()
           : S.scores.map((s, p) => s + deltas[p]);
-        const pts = e.nagashi === S.dealer ? 12000 : 8000;
+        // Mangan-tsumo payment notation, honba excluded.
         showWinPanel([{
-          title: '流し満貫 ' + pts + '点∀',
+          title: '流し満貫 ' +
+            (e.nagashi === S.dealer ? '4000点∀' : '2000-4000'),
           sub: windName(e.nagashi) + ' ' + seatName(e.nagashi),
           rows: [['流し満貫', '']],
         }], deltas, finalScores, [e.nagashi], '流し満貫');
@@ -1448,10 +1452,26 @@ function yakuName(name) {
   return YAKU_NAMES[name] || name;
 }
 
-// "40符3飜 2600点∀" / "満貫 8000点" / "役満 32000点∀" title.
-function winTitle(info, pts, isTsumo) {
-  const suffix = ' ' + pts + '点' + (isTsumo ? '∀' : '');
-  if (!info || !(info.han >= 1)) return pts + '点' + (isTsumo ? '∀' : '');
+// Tenhou payment notation for a tsumo, from what the payers
+// actually paid (moves) minus the honba bonus (100 per honba
+// from each payer); the kyotaku pool goes to the winner and
+// never enters the payers' moves. A ko winner shows the split
+// "3000-6000" (ko payer - dealer payer, no ∀); a dealer winner
+// shows the per-payer amount with ∀, "6000点∀".
+function tsumoPayText(winner, dealer, moves, honba) {
+  const pay = (p) => -moves[p] - 100 * honba;
+  if (winner === dealer) return pay((winner + 1) % 3) + '点∀';
+  const ko = [0, 1, 2].find((p) => p !== winner && p !== dealer);
+  return pay(ko) + '-' + pay(dealer);
+}
+
+// "40符3飜 1300-2600" / "跳満 3000-6000" / "満貫 4000点∀" /
+// "満貫 8000点" (ron) title. payText is the payment notation
+// above (ron passes the plain total + 点, no ∀); honba and
+// kyotaku stay out of the title and show in the seat deltas.
+function winTitle(info, payText) {
+  const suffix = ' ' + payText;
+  if (!info || !(info.han >= 1)) return payText;
   if (info.yakuman >= 1 && !info.kazoe) {
     const names = { 1: '役満', 2: 'ダブル役満', 3: 'トリプル役満' };
     return (names[info.yakuman] || '役満×' + info.yakuman) + suffix;
@@ -1541,21 +1561,15 @@ function finishWin(finalScores) {
   S.scores = finalScores;
   const blocks = pw.wins.map((w) => {
     const isTsumo = w.actor === w.target;
-    let pts;
-    if (isTsumo) {
-      // Hand value = what the other two paid, minus the honba bonus
-      // (100 per honba from each payer); the kyotaku pool the winner
-      // also collects is part of the movement, not the hand value.
-      pts = -(moves[(w.actor + 1) % 3] + moves[(w.actor + 2) % 3]) -
-            200 * S.honba;
-    } else {
-      // The ron event's deltas carry this winner's payment (hand
-      // value + 200 per honba); strip the honba part.
-      pts = (w.deltas ? w.deltas[w.actor] : 0) - 200 * S.honba;
-    }
+    // Tsumo shows the payment split (see tsumoPayText); ron shows
+    // the plain total. The ron event's deltas carry this winner's
+    // payment (hand value + 200 per honba); strip the honba part.
+    const payText = isTsumo
+      ? tsumoPayText(w.actor, S.dealer, moves, S.honba)
+      : ((w.deltas ? w.deltas[w.actor] : 0) - 200 * S.honba) + '点';
     const info = S.winInfo[w.actor];
     return {
-      title: winTitle(info, pts, isTsumo),
+      title: winTitle(info, payText),
       sub: windName(w.actor) + ' ' + seatName(w.actor) +
         (isTsumo ? ' ツモ' : ' ロン（放銃 ' + windName(w.target) + ' ' +
           seatName(w.target) + '）'),
