@@ -47,14 +47,7 @@
 //      footprint wrap (a kakan wrap stacks the added tile in
 //      its own slot), so meld groups cannot paint over each
 //      other.
-//   J. Opponent-hand display toggle (相手の手牌表示, default
-//      OFF): the stream tracker's 'hands' snapshots carry every
-//      concealed hand + each player's just-drawn tile. OFF keeps
-//      the opponents face-down even with a snapshot available;
-//      ON renders their hands face-up from the snapshot (sorted,
-//      the drawn tile separated at the end), toggling applies
-//      immediately mid-game, the win reveal still takes
-//      precedence, and OFF restores the backs.
+//   J/K. Draw reveals, dora and waits. Worker tests also exercise replay.
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -107,7 +100,7 @@ class El {
     (this._listeners[type] = this._listeners[type] || []).push(fn);
   }
   click() {
-    for (const fn of this._listeners.click || []) fn({ target: this });
+    for (const fn of this._listeners.click || []) fn({ target: this, stopPropagation: () => { this.stopped = true; } });
   }
   closest(sel) {
     let n = this;
@@ -122,6 +115,7 @@ class El {
 
 const byId = {};
 const documentStub = {
+  body: new El('body'),
   createElement: (tag) => new El(tag),
   getElementById: (id) => byId[id] || (byId[id] = new El('div')),
   addEventListener: () => {},
@@ -196,23 +190,129 @@ async function checkWorkerMessages(failures) {
     createObjectURL(blob) { savedLog = blob; return 'blob:test'; },
     revokeObjectURL() {},
   };
+  assert(byId.startBtn.disabled && /id="opening"[^>]*display:flex/.test(html),
+    'opening visible with start disabled until ready');
   receive({ type: 'ready', sab: new SharedArrayBuffer(4096) });
+  assert(!byId.startBtn.disabled, 'ready enables start');
   byId.startBtn.click();
+  assert(byId.opening.style.display === 'none' && byId.replayBtn.disabled &&
+    byId.logBtn.disabled, 'live game hides opening and disables review');
   const oldGame = starts[0];
-  event(oldGame, { type: 'end_game', scores: [36000, 35000, 34000] });
-  byId.startBtn.click();
-  assert(byId.startBtn.disabled && starts.length === 1,
-    'end_game must keep replay disabled, even if clicked immediately');
-  event(oldGame, { type: 'fulllog', log: 'OLD LOG\n' });
+  const me = oldGame.seat, right = (me + 1) % 3, left = (me + 2) % 3;
+  const tehai = [];
+  tehai[me] = run('ready13');
+  tehai[right] = ['P','P','P','1s','2s','3s','4p','5p','6p','7p','8p','9p','C'];
+  tehai[left] = ['1m','9m','1p','3p','4p','5pr','6s','7s','9s','S','W','N','F'];
+  const scores = [];
+  scores[me] = 35000; scores[right] = 38200; scores[left] = 33500;
+  const round = {type:'start_kyoku', tehai, scores, honba:2, kyotaku:0,
+    oya:me, bakaze:'E', kyoku:1, dora_marker:'2p'};
+  event(oldGame, round);
+  event(oldGame, {type:'tsumo',actor:me,pai:'C'});
   drain();
-  assert(byId.startBtn.disabled && !byId.logBtn.disabled,
+  run("onRequest({kind:'draw',options:{discards:[{pai:'C'}]}})");
+  byId.hand0.children[13].click();
+  const chip = p => byId.center.children[p+2].children[1].textContent;
+  byId.center.click();
+  assert(byId.center.stopped && run('selIdx === 13 && currentReq.kind === "draw"') &&
+    chip(me) === '0' && chip(right) === '+3200' && chip(left) === '-1500' &&
+    byId.center.children[0].textContent === '東1局', 'center toggles signed differences without deselect');
+  byId.center.click();
+  assert(+chip(right) === scores[right], 'center restores scores');
+  run('clearSelection(); currentReq = null');
+  const events = [{type:'start_game'}, round, {type:'tsumo',actor:right,pai:'N'},
+    {type:'nukidora',actor:right}, {type:'tsumo',actor:right,pai:'C'},
+    {type:'reach',actor:right}, {type:'dahai',actor:right,pai:'C',tsumogiri:true},
+    {type:'reach_accepted',actor:right},
+    {type:'ryukyoku',reason:'exhaustive',tenpai:scores.map((_,p)=>p !== left),scores},
+    {type:'end_kyoku'}, {...round,kyoku:2}, {type:'tsumo',actor:me,pai:'C'},
+    {type:'dahai',actor:me,pai:'C',tsumogiri:true},
+    {type:'hora',actor:right,target:me,pai:'C',deltas:scores.map((_,p)=>p===me?-2000:p===right?2000:0)},
+    {type:'hora_scores',scores:scores.map((s,p)=>s+(p===me?-2000:p===right?2000:0))},
+    {type:'end_kyoku'}, {type:'end_game',scores}];
+  const log = events.map(e => JSON.stringify(e)).join('\n') + '\n';
+  event(oldGame, { type: 'end_game', scores: [36000, 35000, 34000] });
+  assert(byId.final.style.display === 'flex' && byId.replayBtn.disabled &&
+    byId.logBtn.disabled, 'end overlay waits for log');
+  byId.againBtn.click();
+  assert(byId.againBtn.disabled && starts.length === 1,
+    'end_game must keep replay disabled, even if clicked immediately');
+  event(oldGame, { type: 'fulllog', log: log });
+  drain();
+  assert(byId.againBtn.disabled && !byId.logBtn.disabled && !byId.replayBtn.disabled,
     'the log must be available while replay still waits for result');
   byId.logBtn.click();
-  assert(savedLog && await savedLog.text() === 'OLD LOG\n',
+  assert(savedLog && await savedLog.text() === log,
     'the old log must be downloadable before replay');
+  const live = run('S'), snapshot = run('oppHands');
+  byId.replayBtn.click();
+  const forward = () => byId.nextEvent.click();
+  const myWait = () => byId.waits.children.find(t => t.textContent.includes('あなた'))?.textContent;
+  assert(run('replay.pos === 2 && replay.open && !backs("handR") && !backs("handL")') &&
+    byId.final.style.display === 'none' && !byId.replayBar.hidden && byId.prevEvent.disabled &&
+    myWait().includes('P（0枚）') && byId.waits.children.length === 2, 'review starts open at first deal');
+  byId.center.click();
+  assert(chip(right) === '+3200', 'replay center uses replay scores');
+  byId.center.click();
+  forward();
+  assert(byId.handR.children[13].classList.contains('drawn-out') &&
+    run('S.remaining === 54') && byId.waits.children.length === 2, 'draw separated and ignored for waits');
+  byId.handToggle.click();
+  assert(run('backs("handR") && backs("handL")') && myWait().includes('P（3枚）') &&
+    byId.waits.children.length === 2 && !byId.status.textContent.includes('N'), 'hidden wait perspective');
+  forward();
+  assert(run('S.nuki[(S.me+1)%3] === 1 && !flightCleanups.size'), 'replay nuki instant');
+  byId.prevEvent.click();
+  assert(run('replay.pos === 3 && !S.nuki[(S.me+1)%3]'), 'reverse step restores draw');
+  forward(); forward(); forward(); forward();
+  assert(byId.status.textContent.includes('ツモ切り') && byId.callBanner.style.display === 'none' &&
+    run('!flightCleanups.size && !S.discardAnim'), 'silent replay discard');
+  forward();
+  assert(+chip(right) === 37200, 'reach deposit on acceptance');
+  forward();
+  assert(run('!backs("handR") && backs("handL")') && byId.banner.textContent.includes('流局'),
+    'hidden mode reveals tenpai on exhaustive draw');
+  byId.prevRound.click();
+  assert(run('replay.pos === 2'), 'first previous goes to current deal');
+  byId.nextRound.click();
+  assert(run('replay.pos === 11 && S.kyoku === 2 && backs("handR")'), 'jump to next deal');
+  byId.prevRound.click();
+  assert(run('replay.pos === 2'), 'previous at deal goes to previous deal');
+  byId.nextRound.click(); forward();
+  assert(run('S.myDrawn === "C"'), 'own draw restored');
+  forward(); forward(); forward();
+  assert(['ロン','放銃','C','+2000'].every(x => byId.banner.textContent.includes(x)),
+    'replay win banner with settlement');
+  forward(); forward();
+  assert(byId.nextEvent.disabled && byId.banner.textContent.includes('終局') &&
+    byId.final.style.display === 'none', 'end game stays in review');
   event(oldGame, { type: 'result', violations: 0, fallbacks: 0 });
   drain();
-  assert(!byId.startBtn.disabled, 'result must unlock replay');
+  assert(run('!!replay && !!replay.live.result'), 'late result belongs to live game');
+  byId.exitReplay.click();
+  assert(byId.replayBar.hidden && byId.final.style.display === 'flex' &&
+    run('S') === live && run('oppHands') === snapshot && !byId.againBtn.disabled,
+    'restore results and unlock rematch');
+  byId.replayBtn.click();
+  assert(run('replay.open'), 'review reopens with hands visible');
+  const meldLog = [round, {type:'tsumo',actor:me,pai:'P'},
+    {type:'dahai',actor:me,pai:'P',tsumogiri:true},
+    {type:'pon',actor:right,target:me,pai:'P',consumed:['P','P']},
+    {type:'dahai',actor:right,pai:'C'},
+    {type:'tsumo',actor:right,pai:'9m'},
+    {type:'kakan',actor:right,pai:'P',consumed:Array(4).fill('P')},
+    {type:'dora',pai:'8p'}];
+  sandbox.meldLog = meldLog;
+  run('replay.events = meldLog; replay.starts = [1]; seek(8)');
+  assert(run(`S.rivers[S.me].length === 0 && S.dora[1] === '8p' &&
+    S.melds[(S.me+1)%3][0].kind === 'kakan' &&
+    oppHands.tehai[(S.me+1)%3].length === 10 &&
+    !oppHands.drawn[(S.me+1)%3] && !flightCleanups.size`), 'replay pon, kakan and kan dora');
+  run('seek(4)');
+  assert(run(`S.melds[(S.me+1)%3][0].kind === 'pon' &&
+    S.dora.length === 1 && oppHands.tehai[(S.me+1)%3].length === 11`),
+    'rewind restores original pon and concealed hand');
+  byId.exitReplay.click();
   run(`currentReq = { kind: 'draw' }; riichiArmed = true;
     selIdx = 2; selTime = 123;
     msgQueue.push({ type: 'event', data: '{"type":"fulllog","log":"QUEUED"}' });
@@ -221,14 +321,14 @@ async function checkWorkerMessages(failures) {
     onEvent({ type: 'tsumo', actor: S.me, pai: '1p' });
     onEvent({ type: 'dahai', actor: S.me, pai: '1p', tsumogiri: true });`);
   assert(run('flightCleanups.size > 0'), 'an active flight must exist before replay');
-  byId.startBtn.click();
+  byId.againBtn.click();
   const newGame = starts[1];
   assert(newGame && newGame.game_id !== oldGame.game_id,
     'replay must allocate a new game ID');
   assert(run(`msgQueue.length === 0 && pumpTimer === null && currentReq === null &&
     !riichiArmed && selIdx === -1 && selTime === 0 && callTimer === null &&
     flightCleanups.size === 0 && !pendingFlight && !lastFlight &&
-    S.fullLog === null && !S.result`) && byId.logBtn.disabled,
+    S.fullLog === null && !S.result && !replay`) && byId.logBtn.disabled && byId.replayBtn.disabled,
     'replay must reset queued messages, timers, request, selection and log');
   if (newGame) {
     event(oldGame, { type: 'fulllog', log: 'LATE OLD LOG' });
@@ -844,83 +944,73 @@ assert(wrapTiles.every((t) => String(t.style.transform || '')
     .includes('rotate(')),
   'I2: both stacked tiles should carry the sideways rotation');
 
-/* ---- J: opponent-hand display toggle ---- */
+/* ---- J: live snapshots, exhaustive draws and dora ---- */
 S = freshKyoku(); S.me = 0;
-startKyoku(HAND13);
-const OPP13 = ['1m','2m','3m','4p','5p','6p','7s','8s','9s','2s','3s','4s','E'];
-const OPP13_L = ['9m','8m','7m','6p','5pr','4p','3s','2s','1s','W','P','F','C'];
-const handsEv = (t1, d1) => onEvent({ type: 'hands',
-  tehai: [HAND13, t1, OPP13_L], drawn: [null, d1, null] });
-handsEv(OPP13, null);
-srcs = imgSrcs($id('handR'));
-assert(srcs.length === 13 && srcs.every((s) => s.includes('Back')),
-  'J: default OFF -- opponent stays face-down even with a snapshot, got ' +
-  JSON.stringify(srcs));
-assert(!settings.showHands && togBtn('showHands') &&
-  !togBtn('showHands').classList.contains('on'),
-  'J: the hand-display toggle exists and defaults to OFF');
-// ON: the click re-renders immediately.
-togBtn('showHands').click();
-assert(settings.showHands && togBtn('showHands').classList.contains('on'),
-  'J: clicking the toggle turns hand display ON');
-srcs = imgSrcs($id('handR'));
-assert(srcs.length === 13 && srcs.every((s) => !s.includes('Back')),
-  'J: ON should reveal the opponent hand face-up, got ' + JSON.stringify(srcs));
-assert(srcs[0].includes('Man1') && srcs[12].includes('Ton'),
-  'J: revealed hand should be sorted (1m first, E last), got ' +
-  JSON.stringify(srcs));
-srcs = imgSrcs($id('handL'));
-assert(srcs.length === 13 && srcs.every((s) => !s.includes('Back')),
-  'J: the left opponent should be face-up too, got ' + JSON.stringify(srcs));
-// A tsumo (snapshot posted first, as in the real stream): the
-// drawn tile is face-up and separated at the end of the column.
-handsEv(OPP13.concat(['9s']), '9s');
-onEvent({ type: 'tsumo', actor: 1, pai: '?' });
-(function () {
-  const kids = $id('handR').children;
-  assert(kids.length === 14,
-    'J: 14 tiles after the tsumo, got ' + kids.length);
-  assert(kids[13].classList.contains('drawn-out'),
-    'J: the drawn tile should be separated at the end when face-up');
-  assert(!kids[12].classList.contains('drawn-out'),
-    'J: only the drawn tile is separated');
-  const s = imgSrcs($id('handR'));
-  assert(s[13].includes('Sou9'),
-    'J: the separated tile should be the drawn 9s face-up, got ' + s[13]);
-})();
-// Tedashi: the drawn tile merges into the sorted hand.
-handsEv(OPP13.filter((x) => x !== '2s').concat(['9s']), null);
-onEvent({ type: 'dahai', actor: 1, pai: '2s', tsumogiri: false });
-(function () {
-  const kids = $id('handR').children;
-  assert(kids.length === 13 &&
-    !kids.some((k) => k.classList.contains('drawn-out')),
-    'J: after the discard the hand is 13 with no separation');
-  const s = imgSrcs($id('handR'));
-  assert(s.every((x) => !x.includes('Back')) &&
-    s.some((x) => x.includes('Sou9')),
-    'J: the drawn tile should have merged into the face-up hand');
-})();
-// The win reveal still takes precedence over the toggle display.
-onEvent({ type: 'hora_detail', actor: 1, han: 2, fu: 30, yakuman: 0,
-  tehai: ['1m','2m','3m','4p','5p','6p','7s','8s','9s','2s','3s'],
-  pai: '4s' });
-onEvent({ type: 'hora', actor: 1, target: 0, pai: '4s',
-  deltas: [-8000, 8000, 0] });
-onEvent({ type: 'hora_scores', scores: [27000, 43000, 35000] });
-srcs = imgSrcs($id('handR'));
-assert(srcs.length === 12 && srcs[srcs.length - 1].includes('Sou4'),
-  'J: the win reveal (concealed + winning tile) should win over the ' +
-  'toggle display, got ' + JSON.stringify(srcs));
-// OFF again: the next kyoku is face-down.
-togBtn('showHands').click();
-assert(!settings.showHands, 'J: clicking again turns hand display OFF');
-startKyoku(HAND13);
-handsEv(OPP13, null);
+const ready13 = ['1p','2p','3p','4s','5sr','6s','7s','8s','9s','E','E','E','P'];
+startKyoku(ready13);
+onEvent({ type:'hands', tehai:[ready13,ready13,HAND13], drawn:[] });
 render();
-srcs = imgSrcs($id('handR'));
-assert(srcs.length === 13 && srcs.every((s) => s.includes('Back')),
-  'J: OFF restores face-down backs, got ' + JSON.stringify(srcs));
+const backs = id => imgSrcs($id(id)).every(s => s.includes('Back'));
+assert(!togBtn('showHands') && backs('handR'), 'J: live snapshots stay hidden');
+for (const reason of ['nagashi mangan','suukaikan','kyushu kyuhai']) {
+  assert(onEvent({type:'ryukyoku', reason, tenpai:[true,true,false]}) === 3000 &&
+    backs('handR'), 'J: special draw ' + reason);
+}
+assert(onEvent({type:'ryukyoku', reason:'exhaustive', tenpai:[true,true,false]}) === 5000 &&
+  !backs('handR') && backs('handL'), 'J: only tenpai opponents open on exhaustive draw');
+assert($id('handR').children.some(w => w.children[0].classList.contains('dora')),
+  'J: revealed red five marked');
+startKyoku(ready13);
+assert(backs('handR'), 'J: reveal resets');
+onEvent({type:'ryukyoku', reason:'exhaustive', tenpai:[false,false,true]});
+assert(backs('hand0') && backs('handR') && !backs('handL'), 'J: self also concealed when not ready');
+startKyoku(ready13);
+S.dora = ['9m','9s','4pr','N','C'];
+assert(['1m','1s','5p','E','P','N','5sr'].every(isDora) && !isDora('4p'), 'F1: dora cycles');
+S.dora = ['1m','E','P'];
+assert(['9m','S','F'].every(isDora), 'F1: man, wind, dragon successors');
+onEvent({type:'tsumo',actor:0,pai:'N'});
+assert($id('hand0').children[13].classList.contains('dora'), 'F1: held North marked');
+assert(onEvent({type:'nukidora', actor:0}) === 0 &&
+  !$id('melds0').children[0].children[0].children[0].classList.contains('dora'),
+  'F1: extracted North unmarked, no layout means no dwell');
+onEvent({type:'dahai', actor:1, pai:'F'});
+assert(!$id('pondR').children[0].children[0].classList.contains('dora'), 'F1: river unmarked');
+onEvent({type:'pon',actor:2,target:1,pai:'F',consumed:['F','F']});
+assert($id('meldsL').children[0].children[0].children.some(t => t.classList.contains('dora')),
+  'F1: meld marked');
+
+/* ---- K: waits and visibility ---- */
+assert(waitsFor(ready13).join() === 'P', 'K: standard single wait');
+assert(waitsFor(['1p','1p','3p','3p','5pr','5p','7s','7s','E','E','C','C','9m']).join() === '9m',
+  'K: seven pairs including red five');
+assert(waitsFor(ORPHANS).length === 13 && waitsFor(ORPHANS.slice(1).concat('E')).join() === '1m',
+  'K: both kokushi waits');
+assert(!waitsFor(['1p','2p','5p','9p','3s','6s','9s','E','S','P','F','N','C']).length,
+  'K: scattered hand');
+assert(waitsFor(ready13.slice(3), [{tiles:['9m','9m','9m']}]).join() === 'P',
+  'K: open hand');
+assert(waitsFor(ready13.slice(0,9).concat('2p','3p','F','F')).join() === '1p,4p',
+  'K: two-sided wait');
+startKyoku(ready13);
+S.dora = ['5s','P']; S.nuki[2] = 2;
+S.rivers[1].push({pai:'P'});
+S.melds[2].push({tiles:['1m','1m','1m'],kind:'pon',called:'1m',from:1});
+const left = remainingTiles();
+assert(left[tileType('5s')] === 2 && left[tileType('P')] === 1 &&
+  left[tileType('N')] === 2 && left[tileType('1m')] === 1,
+  'K: red, indicators, river, North, meld counted');
+onEvent({type:'tsumo',actor:0,pai:'P'});
+onRequest({kind:'draw', options:{discards:[{pai:'P',riichi:true}]}});
+for (const armed of [false,true]) {
+  if (armed) $id('actions').children[0].click();
+  $id('hand0').children[13].click();
+  assert($id('waits').children[0]?.textContent.includes('P（0枚）'),
+    'K: selected discard counted even in reach mode');
+  clearSelection();
+  assert(!$id('waits').children.length, 'K: deselect clears waits');
+}
+currentReq = null; riichiArmed = false;
 
 JSON.stringify(failures);
 `;
@@ -1045,6 +1135,34 @@ const driver2 = String.raw`
   if (pumpTimer !== null) { clearTimeout(pumpTimer); pumpTimer = null; }
   msgQueue.length = 0;
 
+  /* ---- H4: meld flights and queued input ---- */
+  const call = (e, n) => {
+    if (e.target === undefined) for (const cleanup of flightCleanups) cleanup();
+    const dwell = onEvent(e);
+    A(dwell === FLIGHT_DWELL_MS && flightsInTable().length === n,
+      'H4: clone count and dwell for ' + e.type);
+  };
+  startKyoku(['N','E','E','E','F','F','F','F','1p','2p','3p','5s','5s']);
+  call({type:'nukidora', actor:0},1);
+  call({type:'ankan', actor:0, consumed:Array(4).fill('F')},4);
+  onEvent({type:'dahai',actor:1,pai:'E'});
+  call({type:'pon',actor:0,target:1,pai:'E',consumed:['E','E']},3);
+  call({type:'kakan',actor:0,pai:'E',consumed:Array(4).fill('E')},1);
+  onEvent({type:'dahai',actor:0,pai:'5s'});
+  call({type:'daiminkan',actor:2,target:0,pai:'5s',consumed:Array(3).fill('5s')},4);
+  await new Promise(r => setTimeout(r, 220));
+  A(!flightsInTable().length, 'H4: cleanup after dwell');
+  startKyoku(['P','P',...HAND13.slice(2)]);
+  onEvent({type:'dahai',actor:2,pai:'P'});
+  currentReq = null;
+  msgQueue.push(evMsg({type:'pon',actor:0,target:2,pai:'P',consumed:['P','P']}),
+    {type:'request',data:JSON.stringify({kind:'draw',options:{discards:[{pai:'E'}]}})});
+  pumpQueue();
+  A(!currentReq && msgQueue.length === 1, 'H4: post-pon request queued');
+  await new Promise(r => setTimeout(r, 300));
+  A(currentReq?.kind === 'draw', 'H4: post-pon request delivered');
+  currentReq = null;
+
   return JSON.stringify(F);
 })()
 `;
@@ -1119,10 +1237,8 @@ if (!html.includes("showCall('立直')"))
 if (!/flightTransform[\s\S]*?rotate\(/.test(html))
   failures.push('H2: flightTransform should compose translate + rotate');
 
-// J (source side): the opponent-hand display toggle exists and
-// the 'hands' snapshots are consumed by the page.
-if (!html.includes("'相手の手牌表示'") || !html.includes('showHands'))
-  failures.push('J: the opponent-hand display toggle should exist');
+if (/<header>[\s\S]*?<button[^>]*>[\s\S]*?<\/header>/.test(html))
+  failures.push('Header must contain no game buttons');
 if (!html.includes("e.type === 'hands'"))
   failures.push('J: the page should consume hands snapshots');
 

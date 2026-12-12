@@ -291,13 +291,29 @@
   #actions .note { color: #a0aec0; font-size: 13px; }
   .err { color: #fc8181; font-size: 13px; width: min(96vmin, 720px); }
   .err:empty { display: none; }
+  #startBtn { font-size: 6cqw; padding: 3cqw 7cqw; }
+  #ranking { text-align: center; }
+  .end-buttons, #replayBar:not([hidden]) {
+    display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; align-items: center;
+  }
+  .end-buttons button { padding: 2cqw; font-size: 3.6cqw; }
+  #replayBar, #waits { width: min(96vmin, 720px); }
+  #position { font-variant-numeric: tabular-nums; }
+  #handToggle[aria-pressed="false"] { background: #374151; }
+  #waits { color: #fbd38d; line-height: 1.6; }
+  #waits:empty, body.review #actions, body.review #toggles { display: none; }
+  .center { cursor: pointer; }
+  .banner { pointer-events: none; }
+  .dora { position: relative; }
+  .tile.dora::after {
+    content: ""; position: absolute; top: 2%; right: 2%; width: 22%; aspect-ratio: 1;
+    background: #ffb800; border: 1px solid #934500; border-radius: 50%; pointer-events: none;
+  }
 </style>
 </head>
 <body>
 <header>
   <h1>sanmaAI 対戦</h1>
-  <button id="startBtn" disabled>対局開始</button>
-  <button id="logBtn" class="sub" disabled>牌譜を保存</button>
 </header>
 <div id="status">読み込み中…</div>
 <div class="err" id="err" role="alert"></div>
@@ -317,9 +333,29 @@
   <div class="hand self" id="hand0"></div>
   <div class="callbanner" id="callBanner"></div>
   <div class="banner" id="banner"></div>
-  <div class="final" id="final"></div>
+  <div class="final" id="opening" style="display:flex">
+    <button id="startBtn" disabled>対局開始</button>
+  </div>
+  <div class="final" id="final">
+    <div id="ranking"></div>
+    <div class="end-buttons">
+      <button id="againBtn" disabled>もう一回打つ</button>
+      <button id="replayBtn" disabled>牌譜検討</button>
+      <button id="logBtn" class="sub" disabled>JSON取得</button>
+    </div>
+  </div>
+</div>
+<div id="replayBar" hidden>
+  <button id="prevRound">前局</button>
+  <button id="prevEvent" aria-label="前のイベント">◀</button>
+  <button id="nextEvent" aria-label="次のイベント">▶</button>
+  <button id="nextRound">次局</button>
+  <button id="exitReplay" class="sub">終了</button>
+  <span id="position"></span>
+  <button id="handToggle"></button>
 </div>
 <div id="actions"></div>
+<div id="waits" aria-live="polite"></div>
 
 <script>
 'use strict';
@@ -346,6 +382,104 @@ function sortHand(arr) {
     return (a.endsWith('r') ? 0 : 1) - (b.endsWith('r') ? 0 : 1); // red first
   });
 }
+const ORPHANS = ['1m','9m','1p','9p','1s','9s', ...'ESWNPFC'];
+const SANMA_TILES = ['1m','9m', ...['p','s'].flatMap(s =>
+  Array.from({ length: 9 }, (_, i) => (i + 1) + s)), ...'ESWNPFC'];
+
+function isDora(name) {
+  if (name === 'N' || name.endsWith('r')) return true;
+  return S.dora.some(marker => {
+    for (const cycle of ['ESWN', 'PFC'])
+      if (cycle.includes(marker)) return cycle[(cycle.indexOf(marker) + 1) % cycle.length] === name;
+    if (marker[1] === 'm') return name === (marker === '1m' ? '9m' : '1m');
+    return name === (+marker[0] % 9 + 1) + marker[1];
+  });
+}
+
+// Once a pair is removed, the lowest remaining tile must start a
+// sequence or a triplet. Restore counts even on successful branches.
+function allSets(c) {
+  const i = c.findIndex(n => n > 0);
+  if (i < 0) return true;
+  if (c[i] >= 3) {
+    c[i] -= 3;
+    const ok = allSets(c);
+    c[i] += 3;
+    if (ok) return true;
+  }
+  if (i >= 27 || i % 9 > 6 || !c[i+1] || !c[i+2]) return false;
+  c[i]--; c[i+1]--; c[i+2]--;
+  const ok = allSets(c);
+  c[i]++; c[i+1]++; c[i+2]++;
+  return ok;
+}
+function waitsFor(hand, melds = []) {
+  if (hand.length !== 13 - 3 * melds.length) return [];
+  const c = Array(34).fill(0);
+  for (const n of hand) c[tileType(n)]++;
+  const owned = c.slice();
+  for (const m of melds) for (const n of m.tiles) owned[tileType(n)]++;
+  return SANMA_TILES.filter(n => {
+    const i = tileType(n);
+    if (owned[i] >= 4) return false;
+    c[i]++;
+    const special = !melds.length && (
+      c.filter(x => x === 2).length === 7 ||
+      (ORPHANS.every(x => c[tileType(x)]) && ORPHANS.some(x => c[tileType(x)] === 2))
+    );
+    const complete = special || c.some((v, j) => {
+      if (v < 2) return false;
+      c[j] -= 2;
+      const ok = allSets(c);
+      c[j] += 2;
+      return ok;
+    });
+    c[i]--;
+    return complete;
+  });
+}
+function remainingTiles() {
+  const left = Array(34).fill(4);
+  const count = n => left[tileType(n)]--;
+  // Keep the selected discard in the count as a prospective river tile.
+  S.myHand.forEach(count);
+  if (S.myDrawn) count(S.myDrawn);
+  S.dora.forEach(count);
+  for (const p of [0,1,2]) {
+    if (replay?.open && p !== S.me) oppHands.tehai[p].forEach(count);
+    S.rivers[p].forEach(r => count(r.pai));
+    S.melds[p].forEach(m => m.tiles.forEach(count));
+    left[tileType('N')] -= S.nuki[p];
+  }
+  return left;
+}
+function renderWaits() {
+  const box = $('waits');
+  box.innerHTML = '';
+  if (!replay && selIdx < 0) return;
+  const left = remainingTiles();
+  for (const p of [0,1,2]) {
+    let hand;
+    if (p === S.me) {
+      hand = sortHand(S.myHand);
+      if (!replay) {
+        if (S.myDrawn) hand.push(S.myDrawn);
+        hand.splice(selIdx, 1);
+      }
+    } else {
+      if (!replay) continue;
+      hand = oppHands.tehai[p].slice();
+      if (oppHands.drawn[p]) hand.splice(hand.indexOf(oppHands.drawn[p]), 1);
+    }
+    const waits = waitsFor(hand, S.melds[p]);
+    if (!waits.length) continue;
+    const row = document.createElement('div');
+    row.textContent = seatName(p) + 'の待ち　' +
+      waits.map(n => n + '（' + left[tileType(n)] + '枚）').join(' ');
+    box.appendChild(row);
+  }
+}
+
 /* ================= tile image pool ================= */
 // Every render rebuilds the tile divs from scratch, and a
 // freshly created <img> for an SVG re-loads / re-decodes even
@@ -407,10 +541,11 @@ function takeImg(name) {
   img.alt = name;
   return img;
 }
-function tileEl(name, sizeCls, extraCls) {
+function tileEl(name, sizeCls, extraCls, mark = false) {
   const d = document.createElement('div');
   d.className = 'tile ' + sizeCls + (extraCls ? ' ' + extraCls : '');
   if (name === '?') d.classList.add('back');
+  else if (mark && isDora(name)) d.classList.add('dora');
   d.appendChild(takeImg(name));
   return d;
 }
@@ -418,19 +553,15 @@ function tileEl(name, sizeCls, extraCls) {
 function sideTileEl(name, sizeCls, seat) {
   const w = document.createElement('div');
   w.className = 'sidewrap';
-  const t = tileEl(name, sizeCls, seat === 'R' ? 'rot-r' : 'rot-l');
+  const t = tileEl(name, sizeCls, seat === 'R' ? 'rot-r' : 'rot-l', true);
   w.appendChild(t);
   return w;
 }
 
 /* ================= game state (from mjai events) ================= */
 let S = null;
-// Latest 'hands' snapshot from the stream tracker (wasm side):
-// every player's concealed tiles (mjai names) plus each player's
-// just-drawn tile (or null). Stored only; consumed solely by the
-// opponent-hand display toggle (settings.showHands, default OFF)
-// so the user can see what hand a bot is thinking over. The win
-// reveal (hora_detail) is a separate feature and wins over it.
+// Live snapshots are only disclosed on exhaustive draws.
+let replay = null, scoreDiff = false;
 let oppHands = null;
 function freshKyoku() {
   return {
@@ -439,7 +570,7 @@ function freshKyoku() {
     myHand: [], myDrawn: null, counts: [13, 13, 13],
     melds: [[], [], []], rivers: [[], [], []], nuki: [0, 0, 0],
     riichi: [false, false, false], pendingReach: -1, lastRiver: null,
-    pendingWin: null, winInfo: {}, reveal: {}, revealPai: {},
+    drawTenpai: null, pendingWin: null, winInfo: {}, reveal: {}, revealPai: {},
     turn: -1, discardAnim: null, drawnOut: [false, false, false],
   };
 }
@@ -554,7 +685,12 @@ function runFlight(pf) {
   const tr = table.getBoundingClientRect();
   const sr = pf.rect, tg = target.getBoundingClientRect();
   if (!tg) return;
-  const rot = pondRotation(target);
+  flyTile(pf.name, sr, tg, tr, pondRotation(target));
+}
+
+function flyTile(name, sr, tg, tr, rot, landing) {
+  const table = $('table');
+  if (landing) landing.style.visibility = 'hidden';
   // tg is the target's ROTATED bounding box; the clone's own
   // (unrotated) box swaps width/height at +-90 degrees. The
   // flight is anchored on centres: rotation spins around the
@@ -562,7 +698,7 @@ function runFlight(pf) {
   const swap = Math.abs(rot) === 90;
   const w = swap ? tg.height : tg.width;
   const h = swap ? tg.width : tg.height;
-  const clone = tileEl(pf.name, 'sz-pond', 'flight');
+  const clone = tileEl(name, 'sz-pond', 'flight');
   clone.style.width = w + 'px';
   clone.style.height = h + 'px';
   const scx = sr.left + sr.width / 2, scy = sr.top + sr.height / 2;
@@ -571,13 +707,15 @@ function runFlight(pf) {
   clone.style.top = (scy - tr.top - h / 2) + 'px';
   clone.style.transform = 'rotate(' + rot + 'deg)';
   table.appendChild(clone);
+  if (landing) void clone.offsetWidth; // commit the start position before transitioning
   const frame = requestAnimationFrame(() => {
     clone.style.transform = flightTransform(tcx - scx, tcy - scy, rot);
   });
-  const timer = setTimeout(cleanup, 280);
+  const timer = setTimeout(cleanup, landing ? FLIGHT_DWELL_MS : 280);
   function cleanup() {
     cancelAnimationFrame(frame);
     clearTimeout(timer);
+    if (landing) landing.style.visibility = '';
     flightCleanups.delete(cleanup);
     harvestImgs(clone);
     clone.remove();
@@ -585,10 +723,202 @@ function runFlight(pf) {
   flightCleanups.add(cleanup);
 }
 
-// Applies one mjai event. Returns how long (ms) the message pump
-// should dwell before processing the next message -- used to hold
-// the win / draw presentation on screen (see finishWin).
+// Capture call origins before the live render replaces the tiles.
+function seatBox(prefix, p) {
+  return $(prefix + (p === S.me ? '0' : relSeat(p)));
+}
+function captureCall(e) {
+  let names;
+  switch (e.type) {
+    case 'nukidora': names = ['N']; break;
+    case 'kakan': names = [e.consumed[3] || e.pai]; break;
+    case 'pon': case 'daiminkan': case 'ankan': names = e.consumed; break;
+    default: return null;
+  }
+  const kids = Array.from(seatBox('hand', e.actor).children);
+  if (e.type === 'nukidora' && S.riichi[e.actor]) kids.splice(0, kids.length - 1);
+  const rects = names.map(name => {
+    // Hidden hands have no public tile order. Take distinct middle slots.
+    const i = e.actor === S.me ? kids.findIndex(t => t.children[0].alt === name)
+      : Math.floor(kids.length / 2);
+    return i < 0 ? null : kids.splice(i, 1)[0]?.getBoundingClientRect?.();
+  });
+  if (e.type === 'pon' || e.type === 'daiminkan') {
+    // A settled discard clone may still be awaiting its cleanup timer.
+    for (const cleanup of flightCleanups) cleanup();
+    const river = seatBox('pond', e.target).children;
+    rects.unshift(river[river.length - 1]?.getBoundingClientRect?.());
+  }
+  return rects.some(r => !r?.width || !r.height) ? null : rects;
+}
+
+function flyCall(e, rects) {
+  const groups = seatBox('melds', e.actor).children[0].children;
+  const melds = S.melds[e.actor];
+  let targets;
+  if (e.type === 'nukidora') {
+    targets = [groups[melds.length].children[S.nuki[e.actor] - 1]];
+  } else {
+    const idx = e.type === 'kakan'
+      ? melds.findIndex(m => m.kind === 'kakan' && tileType(m.called) === tileType(e.pai))
+      : melds.length - 1;
+    if (idx < 0) return false;
+    targets = [];
+    for (const t of groups[idx].children) {
+      if (!t.classList.contains('called-wrap')) targets.push(t);
+      else if (e.type === 'kakan') { targets = [t.children[1]]; break; }
+      else targets.unshift(t.children[0]); // river source comes first
+    }
+  }
+  const rel = relSeat(e.actor);
+  const rotation = rel === 'R' ? -90 : rel === 'L' ? 90 : 0;
+  const tableRect = $('table').getBoundingClientRect?.();
+  const dest = targets.map(t => t?.getBoundingClientRect?.());
+  if (!tableRect?.width || dest.some(r => !r?.width || !r.height)) return false;
+  targets.forEach((t, i) => {
+    flyTile(t.children[0].alt, rects[i], dest[i], tableRect, rotation + pondRotation(t), t);
+  });
+  return true;
+}
+
+/* ================= replay ================= */
+function roundName() {
+  return { E: '東', S: '南', W: '西' }[S.bakaze] + S.kyoku + '局';
+}
+function enterReplay() {
+  if (replay || !S?.over || !S.fullLog) return;
+  let events;
+  try {
+    events = S.fullLog.trim().split(/\n/).filter(x => x.trim()).map(x => JSON.parse(x));
+  } catch {
+    setStatus('牌譜を読み込めませんでした');
+    return;
+  }
+  const starts = [];
+  events.forEach((e, i) => { if (e.type === 'start_kyoku') starts.push(i + 1); });
+  if (!starts.length) { setStatus('牌譜に局がありません'); return; }
+  replay = { live: S, hands: oppHands, events, starts, open: true };
+  hideFinal();
+  hideCallBanner();
+  $('replayBar').hidden = false;
+  document.body.classList.add('review');
+  seek(starts[0]);
+}
+function leaveReplay() {
+  if (!replay) return;
+  S = replay.live;
+  oppHands = replay.hands;
+  replay = null;
+  $('replayBar').hidden = true;
+  document.body.classList.remove('review');
+  hideBanner();
+}
+function bindReplay() {
+  $('replayBtn').addEventListener('click', enterReplay);
+  $('prevEvent').addEventListener('click', () => seek(replay.pos - 1));
+  $('nextEvent').addEventListener('click', () => seek(replay.pos + 1));
+  $('prevRound').addEventListener('click', () => seek(replay.prev));
+  $('nextRound').addEventListener('click', () => seek(replay.next));
+  $('handToggle').addEventListener('click', () => {
+    replay.open = !replay.open;
+    seek(replay.pos);
+  });
+  $('exitReplay').addEventListener('click', () => {
+    leaveReplay();
+    render();
+    showFinal();
+  });
+}
+
+// Track opponents' concealed tiles in the same format as postHands.
+// The shared event handler already tracks our own hand.
+function trackReplayHand(e) {
+  const p = e.actor;
+  if (e.type === 'start_kyoku') {
+    oppHands = { tehai: e.tehai.map(h => h.slice()), drawn: [null,null,null] };
+  } else if (p !== undefined && p !== S.me) {
+    const hand = oppHands.tehai[p];
+    if (e.type === 'tsumo') {
+      hand.push(e.pai);
+      oppHands.drawn[p] = e.pai;
+      return;
+    }
+    let used;
+    switch (e.type) {
+      case 'nukidora': used = ['N']; break;
+      case 'kakan': used = [e.consumed[3] || e.pai]; break;
+      case 'dahai': used = [e.pai]; break;
+      case 'pon': case 'ankan': case 'daiminkan': used = e.consumed; break;
+      default: return;
+    }
+    for (const n of used) {
+      const i = hand.indexOf(n);
+      if (i >= 0) hand.splice(i, 1);
+    }
+    oppHands.drawn[p] = null;
+  }
+}
+function describeEvent(e) {
+  const actor = e.actor == null ? '' : seatName(e.actor) + ' ';
+  const hidden = !replay.open && e.actor !== S.me;
+  const labels = {
+    start_kyoku: '配牌', tsumo: 'ツモ' + (hidden ? '' : ' ' + e.pai),
+    dahai: '打 ' + e.pai + (e.tsumogiri ? '（ツモ切り）' : ''),
+    pon: 'ポン ' + e.pai, daiminkan: '大明槓 ' + e.pai,
+    ankan: '暗槓 ' + e.consumed?.[0], kakan: '加槓 ' + e.pai,
+    reach: '立直', reach_accepted: '立直成立', nukidora: '北抜き',
+    dora: 'ドラ表示牌 ' + e.pai, hora: (e.actor === e.target ? 'ツモ和了 ' : 'ロン ') + e.pai,
+    hora_scores: '和了精算', ryukyoku: '流局', end_kyoku: '局終了', end_game: '終局',
+  };
+  return actor + (labels[e.type] || e.type);
+}
+function seek(pos) {
+  const r = replay;
+  if (!r || !pos || pos < r.starts[0] || pos > r.events.length) return;
+  r.pos = pos;
+  r.prev = r.starts.filter(i => i < pos).pop();
+  r.next = r.starts.find(i => i > pos);
+  // start_kyoku is a complete checkpoint, including scores and sticks.
+  const start = r.starts.includes(pos) ? pos : r.prev;
+  S = { me: r.live.me };
+  hideBanner();
+  for (let i = start - 1; i < pos; i++) {
+    const e = r.events[i];
+    trackReplayHand(e);
+    applyEvent(e);
+  }
+  oppHands.tehai[S.me] = S.myHand.concat(S.myDrawn || []);
+  oppHands.drawn[S.me] = S.myDrawn;
+  render();
+  const location = pos + '/' + r.events.length;
+  $('position').textContent = location;
+  $('prevEvent').disabled = $('prevRound').disabled = !r.prev;
+  $('nextEvent').disabled = pos === r.events.length;
+  $('nextRound').disabled = !r.next;
+  paintToggle($('handToggle'), '相手の手牌表示', r.open);
+  setStatus(roundName() + ' ' + location + ': ' + describeEvent(r.events[pos - 1]));
+}
+function replayWin(e) {
+  const tsumo = e.actor === e.target;
+  const line = seatName(e.actor) + (tsumo ? ' ツモ ' : ' ロン（放銃 ' + seatName(e.target) + '）') + e.pai;
+  if (!S.pendingWin) S.pendingWin = { prev: S.scores.slice(), wins: [] };
+  const pw = S.pendingWin;
+  pw.wins.push(line);
+  if (e.scores) S.scores = e.scores.slice();
+  else if (e.deltas) S.scores = S.scores.map((s, p) => s + e.deltas[p]);
+  showReplayWins(pw);
+}
+function showReplayWins(pw) {
+  const moves = S.scores.map((s, p) => s - pw.prev[p]);
+  showBanner([...pw.wins, moveLines(moves)].join('\n'));
+}
+
 function onEvent(e) {
+  if (replay) {
+    // fulllog can unlock review before the final result reaches the pump.
+    if (e.type === 'result') replay.live.result = e;
+    return 0;
+  }
   if (e.type === 'hands') {
     // Snapshot only -- no render here. It is posted just before
     // the event line that changed the hands, and that event's
@@ -597,6 +927,14 @@ function onEvent(e) {
     return 0;
   }
   if (!S) return 0;
+  const calls = captureCall(e);
+  const dwell = applyEvent(e);
+  render();
+  if (pendingFlight) { runFlight(pendingFlight); pendingFlight = null; }
+  return calls && flyCall(e, calls) ? FLIGHT_DWELL_MS : dwell;
+}
+
+function applyEvent(e) {
   let dwell = 0;
   switch (e.type) {
     case 'start_kyoku': {
@@ -609,6 +947,7 @@ function onEvent(e) {
       S.myHand = sortHand(e.tehai[S.me].slice());
       S.counts = [13, 13, 13];
       S.turn = e.oya;
+      if (replay) break;
       hideBanner(); hideCallBanner(); hideFinal();
       setStatus('対局中…');
       break;
@@ -622,33 +961,42 @@ function onEvent(e) {
     case 'reach':
       S.turn = e.actor;
       S.pendingReach = e.actor;
+      if (replay) break;
       S.scores[e.actor] -= 1000;
       S.kyotaku++;
       showCall('立直');
       break;
+    case 'reach_accepted':
+      if (replay) {
+        S.scores[e.actor] -= 1000;
+        S.kyotaku++;
+      }
+      break;
     case 'dahai': {
-      // Capture the discard's origin BEFORE the render replaces
-      // the hand: tsumogiri leaves from the separated drawn tile
-      // at the hand's right end, tedashi from the tile's own
-      // position inside the hand. The flight (or, without layout
-      // info, a one-shot pop on the pond tile) shows that origin.
-      const fl = captureFlightSource(e);
-      lastFlight = { actor: e.actor, pai: e.pai, tsumogiri: !!e.tsumogiri,
-                     origin: fl ? fl.origin : null };
-      pendingFlight = fl && fl.rect
-        ? { actor: e.actor, name: e.pai, rect: fl.rect } : null;
+      if (!replay) {
+        // Capture the discard's origin BEFORE the render replaces
+        // the hand: tsumogiri leaves from the separated drawn tile
+        // at the hand's right end, tedashi from the tile's own
+        // position inside the hand. The flight (or, without layout
+        // info, a one-shot pop on the pond tile) shows that origin.
+        const fl = captureFlightSource(e);
+        lastFlight = { actor: e.actor, pai: e.pai, tsumogiri: !!e.tsumogiri,
+                       origin: fl ? fl.origin : null };
+        pendingFlight = fl && fl.rect
+          ? { actor: e.actor, name: e.pai, rect: fl.rect } : null;
+      }
       S.turn = e.actor;
       S.drawnOut[e.actor] = false;
       const isDecl = S.pendingReach === e.actor;
       if (isDecl) {
         S.riichi[e.actor] = true; S.pendingReach = -1;
-        if (e.actor !== S.me)
+        if (!replay && e.actor !== S.me)
           setStatus(seatName(e.actor) + ' が立直しました');
       }
       S.rivers[e.actor].push({ pai: e.pai, tsumogiri: !!e.tsumogiri, riichi: isDecl });
       S.lastRiver = { seat: e.actor, idx: S.rivers[e.actor].length - 1 };
       if (pendingFlight) pendingFlight.idx = S.lastRiver.idx;
-      else S.discardAnim = { seat: e.actor, idx: S.lastRiver.idx, applied: false };
+      else if (!replay) S.discardAnim = { seat: e.actor, idx: S.lastRiver.idx, applied: false };
       if (e.actor === S.me) {
         if (e.tsumogiri) S.myDrawn = null;
         else {
@@ -720,6 +1068,7 @@ function onEvent(e) {
       break;
     case 'hora': {
       S.turn = -1;
+      if (replay) { replayWin(e); break; }
       // Collect the win(s); the presentation is finalized when the
       // settled scores arrive (hora_scores, or scores on a tsumo).
       if (!S.pendingWin)
@@ -731,6 +1080,11 @@ function onEvent(e) {
       break;
     }
     case 'hora_scores':
+      if (replay && S.pendingWin) {
+        S.scores = e.scores.slice();
+        showReplayWins(S.pendingWin);
+        break;
+      }
       if (S.pendingWin) dwell = finishWin(e.scores.slice());
       else S.scores = e.scores.slice();
       break;
@@ -751,18 +1105,26 @@ function onEvent(e) {
         msg += '\n' + moveLines(e.deltas);
       showBanner(msg);
       if (e.scores) S.scores = e.scores.slice();
-      dwell = 3000;
+      if (e.reason === 'exhaustive') {
+        S.drawTenpai = e.tenpai;
+        for (const p of [0,1,2]) {
+          if (p !== S.me && e.tenpai?.[p] && oppHands?.tehai[p])
+            S.reveal[p] = oppHands.tehai[p].slice();
+        }
+        dwell = 5000;
+      } else dwell = 3000;
       break;
     }
     case 'end_game':
       S.turn = -1;
       S.scores = e.scores.slice();
       S.over = true;
-      showFinal();
+      if (replay) showBanner('終局\n' + S.scores.map((s,p) => seatName(p) + ' ' + s + '点').join('\n'));
+      else showFinal();
       break;
     case 'fulllog':
       S.fullLog = e.log;
-      document.getElementById('logBtn').disabled = false;
+      $('replayBtn').disabled = $('logBtn').disabled = false;
       if (S.over) showFinal();
       break;
     case 'result':
@@ -773,8 +1135,6 @@ function onEvent(e) {
       console.warn('engine violation:', e.message);
       break;
   }
-  render();
-  if (pendingFlight) { runFlight(pendingFlight); pendingFlight = null; }
   return dwell;
 }
 
@@ -853,6 +1213,7 @@ function hideBanner() { $('banner').style.display = 'none'; }
    presented (the win banner has priority). */
 let callTimer = null;
 function showCall(text) {
+  if (replay) return;
   if (S && S.pendingWin) return;
   if ($('banner').style.display === 'block') return;
   const cb = $('callBanner');
@@ -881,7 +1242,7 @@ function render() {
                     'hand0', 'handR', 'handL',
                     'melds0', 'meldsR', 'meldsL'])
     harvestImgs($(id));
-  renderCenter(); renderDora(); renderPonds(); renderHands(); renderMelds();
+  renderCenter(); renderDora(); renderPonds(); renderHands(); renderMelds(); renderWaits();
 }
 
 function renderCenter() {
@@ -889,8 +1250,7 @@ function renderCenter() {
   c.innerHTML = '';
   const round = document.createElement('div');
   round.className = 'round';
-  const wname = { E: '東', S: '南', W: '西' }[S.bakaze];
-  round.textContent = wname + S.kyoku + '局' + (S.honba ? ' ' + S.honba + '本場' : '');
+  round.textContent = roundName();
   c.appendChild(round);
   const rem = document.createElement('div');
   rem.className = 'remain';
@@ -907,7 +1267,8 @@ function renderCenter() {
     w.textContent = { E: '東', S: '南', W: '西' }[windOf(p)];
     chip.appendChild(w);
     const sc = document.createElement('span');
-    sc.textContent = S.scores[p];
+    const diff = S.scores[p] - S.scores[S.me];
+    sc.textContent = scoreDiff ? (diff > 0 ? '+' : '') + diff : S.scores[p];
     chip.appendChild(sc);
     if (S.riichi[p]) {
       const st = document.createElement('span');
@@ -1006,7 +1367,7 @@ function renderHands() {
   // only the tapped one floats. idx runs over the sorted hand,
   // with the drawn tile at index sorted.length.
   const mkMine = (name, idx, isDrawn = false) => {
-    const t = tileEl(name, 'sz-hand', isDrawn ? 'drawn' : undefined);
+    const t = tileEl(name, 'sz-hand', isDrawn ? 'drawn' : undefined, true);
     if (clickable) {
       if (active.has(name) && (!locked || (isDrawn && name === view.drawn))) {
         t.classList.add('clickable');
@@ -1023,12 +1384,12 @@ function renderHands() {
     }
     return t;
   };
+  const conceal = S.drawTenpai && !S.drawTenpai[S.me] && !replay?.open;
   const sorted = sortHand(reveal || S.myHand);
-  sorted.forEach((name, i) => mine.appendChild(mkMine(name, i)));
+  sorted.forEach((name, i) => mine.appendChild(mkMine(conceal ? '?' : name, i)));
   const drawn = reveal ? S.revealPai[S.me] : locked ? view.drawn : S.myDrawn;
-  if (drawn) mine.appendChild(mkMine(drawn, sorted.length, true));
-  // opponents: face-down backs by count, except a winner whose
-  // hand is revealed during the win presentation (hora_detail).
+  if (drawn) mine.appendChild(mkMine(conceal ? '?' : drawn, sorted.length, true));
+  // Win and exhaustive-draw reveals take priority over replay visibility.
   for (const p of [0, 1, 2]) {
     if (p === S.me) continue;
     const rel = relSeat(p);
@@ -1038,7 +1399,7 @@ function renderHands() {
         box.appendChild(sideTileEl(name, 'sz-side', rel));
       if (S.revealPai[p])
         box.appendChild(sideTileEl(S.revealPai[p], 'sz-side', rel));
-    } else if (settings.showHands && oppHands && oppHands.tehai[p]) {
+    } else if (replay?.open && oppHands.tehai[p]) {
       // Opt-in opponent-hand display: the tracked concealed hand
       // face-up, sorted, with the just-drawn tile separated at
       // the end of the column (face-up, like the backs layout).
@@ -1102,11 +1463,11 @@ function meldGroupEl(m, rel) {
       const wrap = document.createElement('div');
       wrap.className = 'called-wrap' + (it.added ? ' kakan' : '');
       const rot = it.fromKamicha ? 'rotate(-90deg)' : 'rotate(90deg)';
-      const t = tileEl(it.name, 'sz-meld', 'called');
+      const t = tileEl(it.name, 'sz-meld', 'called', it.name !== 'N');
       t.style.transform = rot;
       wrap.appendChild(t);
       if (it.added) {
-        const a = tileEl(it.added, 'sz-meld', 'added');
+        const a = tileEl(it.added, 'sz-meld', 'added', it.added !== 'N');
         a.style.transform = rot;
         wrap.appendChild(a);
       }
@@ -1114,7 +1475,7 @@ function meldGroupEl(m, rel) {
     } else if (it.back) {
       g.appendChild(tileEl('?', 'sz-meld'));
     } else {
-      g.appendChild(tileEl(it.name, 'sz-meld'));
+      g.appendChild(tileEl(it.name, 'sz-meld', '', it.name !== 'N'));
     }
   }
   return g;
@@ -1167,10 +1528,9 @@ function showFinal() {
   if (S.result)
     html += '<div style="font-size:3cqw;color:#a0aec0">違反 ' + S.result.violations +
       ' / 代替処理 ' + S.result.fallbacks + '</div>';
-  f.innerHTML = html;
+  $('ranking').innerHTML = html;
   f.style.display = 'flex';
-  $('startBtn').disabled = !(S.over && S.fullLog != null && S.result);
-  $('startBtn').textContent = 'もう一局';
+  $('againBtn').disabled = !(S.over && S.fullLog != null && S.result);
   setStatus('終局しました');
 }
 
@@ -1186,12 +1546,8 @@ let selIdx = -1, selTime = 0; // selected hand-tile instance (render index)
 // noCalls: pon / daiminkan responses are passed automatically
 // (ron is NOT a call -- it follows autoWin). autoNuki: a North
 // is nukied automatically whenever the engine offers it,
-// including during riichi. showHands is not an auto-play
-// setting but shares the toggle bar: it reveals the opponents'
-// concealed hands face-up (from the stream tracker's 'hands'
-// snapshots) so the user can see what a bot is thinking over.
-let settings = { autoWin: false, noCalls: false, autoNuki: false,
-                 showHands: false };
+// including during riichi.
+let settings = { autoWin: false, noCalls: false, autoNuki: false };
 
 function paintToggle(b, label, on) {
   b.textContent = label + '：' + (on ? 'ON' : 'OFF');
@@ -1208,7 +1564,6 @@ function buildToggles() {
     ['autoWin', '自動和了'],
     ['noCalls', '鳴きなし'],
     ['autoNuki', '自動北抜き'],
-    ['showHands', '相手の手牌表示'],
   ];
   for (const [key, label] of defs) {
     const b = mkBtn('', () => {
@@ -1217,7 +1572,7 @@ function buildToggles() {
       const acted = maybeAutoAct();
       if (!acted && key === 'noCalls' && currentReq?.kind === 'discard_response')
         renderResponseActions(currentReq);
-      render(); // a display toggle takes effect at once
+      render();
     }, 'tog');
     b.id = 'tog-' + key;
     paintToggle(b, label, settings[key]);
@@ -1468,8 +1823,19 @@ function init() {
     clearSelection();
   });
   $('startBtn').disabled = true;
-  $('startBtn').addEventListener('click', () => {
-    if ($('startBtn').disabled || !worker || !sab) return;
+  $('center').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!S) return;
+    scoreDiff = !scoreDiff;
+    renderCenter();
+  });
+  bindReplay();
+  for (const id of ['startBtn', 'againBtn']) $(id).addEventListener('click', () => {
+    if ($(id).disabled || !worker || !sab) return;
+    $('opening').style.display = 'none';
+    $('againBtn').disabled = $('replayBtn').disabled = true;
+    scoreDiff = false;
+    leaveReplay();
     $('startBtn').disabled = true;
     gameId++;
     msgQueue.length = 0;
