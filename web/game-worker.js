@@ -3,7 +3,9 @@
 // Emscripten module, and starts a hanchan on demand.
 //
 // Messages in : {type:'start', seed, seat, game_id}
-// Messages out: {type:'ready', sab}
+//              {type:'analyze', req_id, log, index}
+// Messages out: {type:'analysis', req_id, data}
+//               {type:'ready', sab}
 //               {type:'load_failed'}
 //               {type:'event',   game_id, data: '<mjai json line or json>'}
 //               {type:'request', game_id, data: '<decision request json>'}
@@ -33,7 +35,18 @@ var modulePromise = Promise.resolve()
 
 self.addEventListener('message', function (e) {
   var d = e.data || {};
-  if (d.type === 'start') {
+  if (d.type === 'analyze') {
+    modulePromise.then(function (mod) {
+      let data;
+      try {
+        data = JSON.parse(mod.ccall('analyze_position', 'string',
+          ['string', 'number'], [d.log, d.index]));
+      } catch (err) {
+        data = {ok:false, error:String(err)};
+      }
+      self.postMessage({type:'analysis', req_id:d.req_id, data});
+    });
+  } else if (d.type === 'start') {
     modulePromise.then(function (mod) {
       if (!mod) return;
       // The engine calls the JS bridge synchronously during this game.

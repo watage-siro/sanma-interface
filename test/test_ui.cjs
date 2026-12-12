@@ -168,10 +168,12 @@ async function checkWorkerMessages(failures) {
     failures.push('R05: Worker constructor failure must show a working reload button');
   }
   reloaded = false;
-  const starts = [];
+  const starts = [], analyses = [];
   sandbox.Worker = class {
     constructor() { worker = this; }
-    postMessage(message) { starts.push(message); }
+    postMessage(message) {
+      (message.type === 'analyze' ? analyses : starts).push(message);
+    }
   };
   vm.runInContext('init()', sandbox);
   const run = (code) => vm.runInContext(code, sandbox);
@@ -253,10 +255,31 @@ async function checkWorkerMessages(failures) {
     myWait().includes('P（0枚）') && byId.waits.children.length === 2, 'review starts open at first deal');
   byId.center.click();
   assert(chip(right) === '+3200', 'replay center uses replay scores');
+  assert(byId.analyzeBtn.disabled && byId.analysis.hidden, 'no decision at deal');
+  assert(run(`['dahai','reach','nukidora','ankan','kakan'].every(type=>isDecision({type})) &&
+    isDecision({type:'hora',actor:1,target:1}) && !isDecision({type:'hora',actor:1,target:2}) &&
+    !isDecision({type:'pon'})`), 'analysis only at draw decisions');
   byId.center.click();
   forward();
   assert(byId.handR.children[13].classList.contains('drawn-out') &&
     run('S.remaining === 54') && byId.waits.children.length === 2, 'draw separated and ignored for waits');
+  const {analyzeBtn, analysis} = byId;
+  assert(!analyzeBtn.disabled, 'nuki decision enabled');
+  analyzeBtn.click();
+  const first = analyses[0];
+  assert(first.log === log && first.index === 3 && analyzeBtn.disabled &&
+    !analysis.hidden && analysis.textContent === '計算中…', 'request and pending state');
+  forward();
+  assert(analysis.hidden && analyzeBtn.disabled, 'navigation clears pending analysis');
+  byId.prevEvent.click();
+  analyzeBtn.click();
+  const reply = (req, data) => receive({type:'analysis', req_id:req.req_id, data});
+  reply(first, {ok:false,error:'stale'});
+  assert(analysis.textContent === '計算中…' && analyzeBtn.disabled, 'ignore stale result');
+  const nuki = {type:'nukidora',pai:'N'};
+  reply(analyses[1], {ok:true,seat:right,botAction:nuki,actual:nuki,candidates:[],note:'北抜き'});
+  assert(!analyzeBtn.disabled && ['東1局','3/17','AI '+right,'北抜き','★ bot','● 実際']
+    .every(x => analysis.textContent.includes(x)), 'analysis note, seat and position');
   byId.handToggle.click();
   assert(run('backs("handR") && backs("handL")') && myWait().includes('P（3枚）') &&
     byId.waits.children.length === 2 && !byId.status.textContent.includes('N'), 'hidden wait perspective');
@@ -264,7 +287,24 @@ async function checkWorkerMessages(failures) {
   assert(run('S.nuki[(S.me+1)%3] === 1 && !flightCleanups.size'), 'replay nuki instant');
   byId.prevEvent.click();
   assert(run('replay.pos === 3 && !S.nuki[(S.me+1)%3]'), 'reverse step restores draw');
-  forward(); forward(); forward(); forward();
+  forward(); forward();
+  assert(!analyzeBtn.disabled, 'reach decision enabled');
+  analyzeBtn.click();
+  const candidates = ['1p','2p','3p','4p','C'].map((pai,i) =>
+    ({action:i===4?'reach':'dahai',pai,value:5-i,eligible:true}));
+  reply(analyses[2], {ok:true,seat:right,botAction:{type:'dahai',pai:'1p'},
+    actual:{type:'reach',pai:'C'}, candidates});
+  assert(['1位　打 1p　5.00　★ bot','2位','3位','5位　立直 C　1.00　● 実際']
+    .every(x=>analysis.textContent.includes(x)) && !analysis.textContent.includes('4位'),
+    'top three and actual outside top three');
+  forward();
+  assert(!analyzeBtn.disabled && analysis.hidden, 'discard decision enabled');
+  analyzeBtn.click();
+  reply(analyses[3], {ok:true,seat:right,botAction:{type:'dahai',pai:'1p'},
+    actual:{type:'dahai',pai:'2p'},candidates});
+  assert(analysis.textContent.includes('2位　打 2p　4.00　● 実際') &&
+    !analysis.textContent.includes('5位'), 'actual in top three');
+  forward();
   assert(byId.status.textContent.includes('ツモ切り') && byId.callBanner.style.display === 'none' &&
     run('!flightCleanups.size && !S.discardAnim'), 'silent replay discard');
   forward();
@@ -345,6 +385,27 @@ async function checkWorkerMessages(failures) {
       !S.result && currentReq === null`) && byId.logBtn.disabled &&
       byId.startBtn.disabled, 'late old events and requests must be ignored');
   }
+
+  // Exercise the worker side of the protocol as well as the page stub.
+  let onMessage, response, call;
+  await vm.runInNewContext(source + '\nmodulePromise;', {
+    importScripts() {},
+    SharedArrayBuffer,
+    GameModule: () => ({ccall(...args) {
+      call = args;
+      return JSON.stringify({ok:true,seat:right});
+    }}),
+    self: {
+      addEventListener(type, fn) { if (type === 'message') onMessage = fn; },
+      postMessage(message) { response = message; },
+    },
+  });
+  onMessage({data:first});
+  await Promise.resolve();
+  assert(JSON.stringify(call) === JSON.stringify(
+    ['analyze_position','string',['string','number'],[log,3]]) &&
+    response.type === 'analysis' && response.req_id === first.req_id &&
+    response.data.seat === right, 'worker analysis protocol');
 
   const messages = [];
   await vm.runInNewContext(source + '\nmodulePromise;', {
@@ -966,16 +1027,19 @@ onEvent({type:'ryukyoku', reason:'exhaustive', tenpai:[false,false,true]});
 assert(backs('hand0') && backs('handR') && !backs('handL'), 'J: self also concealed when not ready');
 startKyoku(ready13);
 S.dora = ['9m','9s','4pr','N','C'];
-assert(['1m','1s','5p','E','P','N','5sr'].every(isDora) && !isDora('4p'), 'F1: dora cycles');
+assert(['1m','1s','5p','E','P','5sr'].every(isDora) && !isDora('4p'), 'F1: dora cycles');
 S.dora = ['1m','E','P'];
 assert(['9m','S','F'].every(isDora), 'F1: man, wind, dragon successors');
 onEvent({type:'tsumo',actor:0,pai:'N'});
-assert($id('hand0').children[13].classList.contains('dora'), 'F1: held North marked');
+assert(!$id('hand0').children[13].classList.contains('dora'), 'F1: ordinary North unmarked');
+onEvent({type:'dora',pai:'W'});
+assert($id('hand0').children[13].classList.contains('dora'), 'F1: West indicator marks held North');
 assert(onEvent({type:'nukidora', actor:0}) === 0 &&
   !$id('melds0').children[0].children[0].children[0].classList.contains('dora'),
   'F1: extracted North unmarked, no layout means no dwell');
 onEvent({type:'dahai', actor:1, pai:'F'});
-assert(!$id('pondR').children[0].children[0].classList.contains('dora'), 'F1: river unmarked');
+assert(['dora','latest'].every(c => $id('pondR').children[0].children[0].classList.contains(c)),
+  'F1: river dora retains latest frame');
 onEvent({type:'pon',actor:2,target:1,pai:'F',consumed:['F','F']});
 assert($id('meldsL').children[0].children[0].children.some(t => t.classList.contains('dora')),
   'F1: meld marked');

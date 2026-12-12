@@ -304,6 +304,13 @@
   #waits:empty, body.review #actions, body.review #toggles { display: none; }
   .center { cursor: pointer; }
   .banner { pointer-events: none; }
+  .pond .tile.dora::after { top: 9%; right: 9%; }
+  #analysis {
+    width: min(96vmin, 720px); padding: 10px 14px; border-radius: 8px;
+    background: #1e293b; white-space: pre-wrap; font-variant-numeric: tabular-nums;
+    font-size: 14px; line-height: 1.65;
+  }
+  #analysis::first-line { color: #fbd38d; font-weight: bold; }
   .dora { position: relative; }
   .tile.dora::after {
     content: ""; position: absolute; top: 2%; right: 2%; width: 22%; aspect-ratio: 1;
@@ -350,10 +357,12 @@
   <button id="prevEvent" aria-label="前のイベント">◀</button>
   <button id="nextEvent" aria-label="次のイベント">▶</button>
   <button id="nextRound">次局</button>
+  <button id="analyzeBtn" disabled>解析</button>
   <button id="exitReplay" class="sub">終了</button>
   <span id="position"></span>
   <button id="handToggle"></button>
 </div>
+<div id="analysis" aria-live="polite" hidden></div>
 <div id="actions"></div>
 <div id="waits" aria-live="polite"></div>
 
@@ -387,7 +396,7 @@ const SANMA_TILES = ['1m','9m', ...['p','s'].flatMap(s =>
   Array.from({ length: 9 }, (_, i) => (i + 1) + s)), ...'ESWNPFC'];
 
 function isDora(name) {
-  if (name === 'N' || name.endsWith('r')) return true;
+  if (name.endsWith('r')) return true;
   return S.dora.some(marker => {
     for (const cycle of ['ESWN', 'PFC'])
       if (cycle.includes(marker)) return cycle[(cycle.indexOf(marker) + 1) % cycle.length] === name;
@@ -809,11 +818,61 @@ function leaveReplay() {
   S = replay.live;
   oppHands = replay.hands;
   replay = null;
+  resetAnalysis();
   $('replayBar').hidden = true;
   document.body.classList.remove('review');
   hideBanner();
 }
+let analysisId = 0;
+function isDecision(e) {
+  return !!e && (['dahai','reach','nukidora','ankan','kakan'].includes(e.type) ||
+    (e.type === 'hora' && e.actor === e.target));
+}
+function resetAnalysis() {
+  $('analysis').hidden = true;
+  $('analysis').textContent = '';
+  if (replay) replay.pending = null;
+  $('analyzeBtn').disabled = !replay || !isDecision(replay.events[replay.pos]);
+}
+function requestAnalysis() {
+  if (!replay || $('analyzeBtn').disabled) return;
+  replay.pending = ++analysisId;
+  $('analyzeBtn').disabled = true;
+  $('analysis').hidden = false;
+  $('analysis').textContent = '計算中…';
+  worker.postMessage({type:'analyze', req_id:replay.pending, log:replay.live.fullLog, index:replay.pos});
+}
+function showAnalysis({req_id, data}) {
+  if (!replay?.pending || replay.pending !== req_id) return;
+  replay.pending = null;
+  $('analyzeBtn').disabled = false;
+  const panel = $('analysis');
+  if (!data.ok) {
+    panel.textContent = '解析できませんでした　' + data.error;
+    return;
+  }
+  const {seat, candidates, actual, botAction, note} = data;
+  const names = {dahai:'打', reach:'立直', nukidora:'北抜き', ankan:'暗槓',
+    kakan:'加槓', hora:'ツモ和了', kyushu:'九種九牌'};
+  const label = (type, pai) => names[type] + (pai && type !== 'nukidora' ? ' ' + pai : '');
+  const base = pai => (pai || '').replace(/r$/, '');
+  const rank = a => candidates.findIndex(c => c.action === a.type && base(c.pai) === base(a.pai));
+  const bot = rank(botAction), played = rank(actual);
+  const lines = [roundName() + '　' + replay.pos + '/' + replay.events.length + '　' + seatName(seat)];
+  if (note) lines.push(note);
+  candidates.forEach((c, i) => {
+    if (i >= 3 && i !== played && i !== bot) return;
+    lines.push((i+1) + '位　' + label(c.action, c.pai) + '　' + c.value.toFixed(2) +
+      (c.eligible === false ? '（選択対象外）' : '') +
+      (c.qualified === false ? '（ダマ優位）' : '') +
+      (i === bot ? '　★ bot' : '') + (i === played ? '　● 実際' : ''));
+  });
+  if (bot < 0) lines.push('★ bot　' + label(botAction.type, botAction.pai));
+  if (played < 0) lines.push('● 実際　' + label(actual.type, actual.pai));
+  panel.textContent = lines.join('\n');
+}
 function bindReplay() {
+  $('analyzeBtn').addEventListener('click', requestAnalysis);
   $('replayBtn').addEventListener('click', enterReplay);
   $('prevEvent').addEventListener('click', () => seek(replay.pos - 1));
   $('nextEvent').addEventListener('click', () => seek(replay.pos + 1));
@@ -876,6 +935,7 @@ function seek(pos) {
   const r = replay;
   if (!r || !pos || pos < r.starts[0] || pos > r.events.length) return;
   r.pos = pos;
+  resetAnalysis();
   r.prev = r.starts.filter(i => i < pos).pop();
   r.next = r.starts.find(i => i > pos);
   // start_kyoku is a complete checkpoint, including scores and sticks.
@@ -1324,19 +1384,19 @@ function renderPonds() {
       if (rel === 'self') {
         cell.style.gridRow = dan + 1;
         cell.style.gridColumn = pos + 1;
-        const t = tileEl(r.pai, 'sz-pond', cls);
+        const t = tileEl(r.pai, 'sz-pond', cls, true);
         if (r.riichi) t.style.transform = riichiRot;
         cell.appendChild(t);
       } else if (rel === 'R') {
         cell.style.gridRow = 6 - pos;
         cell.style.gridColumn = dan + 1;
-        const t = tileEl(r.pai, 'sz-pond', cls + (r.riichi ? '' : ' rot-r'));
+        const t = tileEl(r.pai, 'sz-pond', cls + (r.riichi ? '' : ' rot-r'), true);
         if (r.riichi) t.style.transform = riichiRot;
         cell.appendChild(t);
       } else {
         cell.style.gridRow = pos + 1;
         cell.style.gridColumn = 4 - dan;
-        const t = tileEl(r.pai, 'sz-pond', cls + (r.riichi ? '' : ' rot-l'));
+        const t = tileEl(r.pai, 'sz-pond', cls + (r.riichi ? '' : ' rot-l'), true);
         if (r.riichi) t.style.transform = riichiRot;
         cell.appendChild(t);
       }
@@ -1800,6 +1860,8 @@ function init() {
       sabU8 = new Uint8Array(sab);
       setStatus('準備完了。「対局開始」を押してください');
       $('startBtn').disabled = false;
+    } else if (m.type === 'analysis') {
+      showAnalysis(m);
     } else if (m.type === 'load_failed') {
       showLoadFailure();
     } else if (S && m.game_id === gameId &&
