@@ -525,6 +525,12 @@ assert(panelA.includes('役牌 發') && panelA.includes('ドラ') &&
 assert(panelA.includes('ロン（放銃') && panelA.includes('+8000') &&
   panelA.includes('-8000') && panelA.includes('43000'),
   'A: ron sub-line and seat deltas: ' + panelA);
+assert($id('banner').textContent === 'ロン' &&
+  $id('banner').style.display === 'block' &&
+  String($id('winPanel').style.animation).includes('800ms') &&
+  String($id('winPanel').style.animation).includes('1500ms'),
+  'A: ロン word first, panel fades in after 1.5s: ' +
+  $id('banner').textContent + ' / ' + $id('winPanel').style.animation);
 startKyoku(HAND13);
 srcs = imgSrcs($id('handR'));
 assert(srcs.length === 13 && srcs.every((s) => s.includes('Back')),
@@ -544,6 +550,8 @@ assert(srcs.length === 14 && srcs.every((s) => !s.includes('Back')),
 const panelA2 = $id('winPanel').innerHTML;
 assert(panelA2.includes('役満 24000点∀'), 'A2: yakuman tsumo title: ' + panelA2);
 assert(panelA2.includes('国士無双'), 'A2: yakuman yaku row: ' + panelA2);
+assert($id('banner').textContent === 'ツモ',
+  'A2: ツモ word shown before the panel, got ' + $id('banner').textContent);
 
 /* ---- B: per-instance selection ---- */
 S = freshKyoku(); S.me = 0;
@@ -722,9 +730,12 @@ onEvent({ type: 'dahai', actor: 0, pai: '5s', tsumogiri: false });
 assert(S.riichi[0] === true, 'E6: riichi state tracked');
 onEvent({ type: 'tsumo', actor: 0, pai: '7s' });
 drawReq({ discards: [{ pai: '7s', riichi: false }] }, '7s');
-sent = lastSent();
-assert(sent && sent.action === 'discard' && sent.pai === '7s',
-  'E6: riichi should auto-tsumogiri the drawn tile, got ' + JSON.stringify(sent));
+assert(lastSent() === null && currentReq !== null &&
+  autoPaceReq === currentReq,
+  'E6: riichi auto-tsumogiri is paced, not instant');
+// Cancel the pace timer here; driver2 verifies it fires.
+clearTimeout(autoPaceTimer); autoPaceTimer = null;
+autoPaceReq = null; currentReq = null;
 
 // E7: ... but an offered ankan stops the auto-tsumogiri.
 onEvent({ type: 'tsumo', actor: 0, pai: '7s' });
@@ -1089,9 +1100,9 @@ onEvent({type:'tsumo',actor:0,pai:'N'});
 assert(!$id('hand0').children[13].classList.contains('dora'), 'F1: ordinary North unmarked');
 onEvent({type:'dora',pai:'W'});
 assert($id('hand0').children[13].classList.contains('dora'), 'F1: West indicator marks held North');
-assert(onEvent({type:'nukidora', actor:0}) === 0 &&
+assert(onEvent({type:'nukidora', actor:0}) === FLIGHT_DWELL_MS &&
   !$id('melds0').children[0].children[0].children[0].classList.contains('dora'),
-  'F1: extracted North unmarked, no layout means no dwell');
+  'F1: extracted North unmarked, presentation dwells for its flight');
 onEvent({type:'dahai', actor:1, pai:'F'});
 assert(['dora','latest'].every(c => $id('pondR').children[0].children[0].classList.contains(c)),
   'F1: river dora retains latest frame');
@@ -1202,8 +1213,10 @@ const panelM = $id('winPanel').innerHTML;
 assert(panelM.includes('満貫 8000点∀'), 'M: mangan tsumo title: ' + panelM);
 assert(['立直','一発','門前清自摸和','ドラ','赤ドラ'].every((x) => panelM.includes(x)),
   'M: yaku/dora rows: ' + panelM);
-assert(dwellM === WIN_DWELL_MS && WIN_DWELL_MS === 4000,
-  'M: win dwell 4s, got ' + dwellM);
+assert(dwellM === WIN_DWELL_MS && WIN_PANEL_DELAY_MS === 1500 &&
+  WIN_PANEL_FADE_MS === 800 && WIN_PANEL_READ_MS === 4000 &&
+  WIN_DWELL_MS === 6300,
+  'M: win dwell 1.5s word + 0.8s fade + 4s read = 6.3s, got ' + dwellM);
 startKyoku(HAND13);
 assert($id('winPanel').style.display === 'none',
   'M: panel clears at the next kyoku');
@@ -1214,7 +1227,25 @@ const panelN = $id('winPanel').innerHTML;
 assert($id('winPanel').style.display === 'flex' &&
   panelN.includes('流し満貫 8000点∀') && panelN.includes('+8000'),
   'M: nagashi panel: ' + panelN);
-assert(dwellN === WIN_DWELL_MS, 'M: nagashi dwell 4s, got ' + dwellN);
+assert(dwellN === WIN_DWELL_MS, 'M: nagashi dwell 6.3s, got ' + dwellN);
+assert($id('banner').textContent === '流し満貫',
+  'M: 流し満貫 word shown before the panel, got ' + $id('banner').textContent);
+// Double ron: both winners in the word banner and the panel.
+S = freshKyoku(); S.me = 0;
+startKyoku(HAND13);
+for (const actor of [1, 2]) {
+  onEvent({ type: 'hora_detail', actor, han: 2, fu: 30, yakuman: 0,
+    yaku: [{name:'tanyao',han:1}], dora: 1, akadora: 0, nukidora: 0,
+    uradora: 0, tehai: HAND13.slice(0, 11), pai: '4s' });
+  onEvent({ type: 'hora', actor, target: 0, pai: '4s',
+    deltas: actor === 1 ? [-4000, 4000, 0] : [-4000, 0, 4000] });
+}
+onEvent({ type: 'hora_scores', scores: [27000, 39000, 39000] });
+assert($id('banner').textContent === 'AI 1 ロン\nAI 2 ロン',
+  'M: double ron word lists both winners, got ' + $id('banner').textContent);
+assert(($id('winPanel').innerHTML.match(/wp-title/g) || []).length === 2,
+  'M: double ron panel has two blocks');
+startKyoku(HAND13);
 // Title tiers.
 assert(winTitle({han:6,fu:30}, 12000, false) === '跳満 12000点', 'M: haneman');
 assert(winTitle({han:4,fu:40}, 8000, false) === '満貫 8000点', 'M: kiriage-free mangan cap');
@@ -1284,7 +1315,8 @@ const driver2 = String.raw`
   S = freshKyoku(); S.me = 0;
   startKyoku(HAND13);
   const dwellTsumo = onEvent({ type: 'tsumo', actor: 1, pai: '?' });
-  A(dwellTsumo === 0, 'H2: a tsumo should not dwell, got ' + dwellTsumo);
+  A(dwellTsumo === BOT_TSUMO_PACE_MS,
+    'H2: a bot tsumo dwells for the discard pace, got ' + dwellTsumo);
   const flightsBefore = flightsInTable().length;
   const dwellR = onEvent({ type: 'dahai', actor: 1, pai: '6s', tsumogiri: true });
   A(dwellR >= 160,
@@ -1337,10 +1369,13 @@ const driver2 = String.raw`
   A(S.counts[1] === 14, 'H3: the first tsumo should be applied at once');
   A(S.rivers[1].length === 0, 'H3: the dahai should still be queued');
   await new Promise((r) => setTimeout(r, 60));
+  A(S.rivers[1].length === 0,
+    'H3: the bot dahai waits out the tsumo pace beat');
+  await new Promise((r) => setTimeout(r, 240));
   A(S.rivers[1].length === 1, 'H3: the dahai should be applied next');
   A(S.counts[2] === 13,
     'H3: the next tsumo must wait for the discard flight to finish');
-  await new Promise((r) => setTimeout(r, 350));
+  await new Promise((r) => setTimeout(r, 240));
   A(S.counts[2] === 14,
     'H3: the next tsumo should be applied once the flight dwell elapsed');
   if (pumpTimer !== null) { clearTimeout(pumpTimer); pumpTimer = null; }
@@ -1350,8 +1385,11 @@ const driver2 = String.raw`
   const call = (e, n) => {
     if (e.target === undefined) for (const cleanup of flightCleanups) cleanup();
     const dwell = onEvent(e);
-    A(dwell === FLIGHT_DWELL_MS && flightsInTable().length === n,
-      'H4: clone count and dwell for ' + e.type);
+    const want = e.actor === S.me ? FLIGHT_DWELL_MS
+      : (e.type === 'pon' || e.type === 'daiminkan'
+          ? BOT_CALL_PACE_MS : BOT_RINSHAN_CALL_PACE_MS);
+    A(dwell === want && flightsInTable().length === n,
+      'H4: clone count and dwell for ' + e.type + ' got ' + dwell);
   };
   startKyoku(['N','E','E','E','F','F','F','F','1p','2p','3p','5s','5s']);
   call({type:'nukidora', actor:0},1);
@@ -1373,6 +1411,28 @@ const driver2 = String.raw`
   await new Promise(r => setTimeout(r, 300));
   A(currentReq?.kind === 'draw', 'H4: post-pon request delivered');
   currentReq = null;
+
+  /* ---- H5: riichi auto-tsumogiri pace ---- */
+  S = freshKyoku(); S.me = 0;
+  startKyoku(HAND13);
+  onEvent({ type: 'tsumo', actor: 0, pai: '2p' });
+  onEvent({ type: 'reach', actor: 0 });
+  onEvent({ type: 'dahai', actor: 0, pai: '5s', tsumogiri: false });
+  onEvent({ type: 'tsumo', actor: 0, pai: '7s' });
+  Atomics.store(sabI32, 0, 0);
+  onRequest({ kind: 'draw',
+    view: { drawn: '7s', self: 0, riichi: S.riichi.slice() },
+    options: { discards: [{ pai: '7s', riichi: false }], tsumo: false,
+      nuki: false, ankan: [], kakan: [], kyushu: false } });
+  A(Atomics.load(sabI32, 0) === 0 && currentReq !== null,
+    'H5: auto-tsumogiri waits for its pace beat');
+  await new Promise(r => setTimeout(r, RIICHI_AUTO_PACE_MS + 120));
+  const lenH5 = Atomics.load(sabI32, 1);
+  const sentH5 = Atomics.load(sabI32, 0) === 1
+    ? JSON.parse(new TextDecoder().decode(sabU8.slice(8, 8 + lenH5))) : null;
+  A(sentH5 && sentH5.action === 'discard' && sentH5.pai === '7s',
+    'H5: auto-tsumogiri fires after the beat, got ' + JSON.stringify(sentH5));
+  Atomics.store(sabI32, 0, 0);
 
   return JSON.stringify(F);
 })()

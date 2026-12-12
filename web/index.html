@@ -250,6 +250,15 @@
     padding: 2.4cqw 4cqw; font-size: 4.4cqw; font-weight: 700;
     display: none; z-index: 30; text-align: center; white-space: pre-line;
   }
+  /* The ツモ / ロン / 流し満貫 word shown over the revealed hand
+     while the result panel waits to fade in. */
+  .banner.winword {
+    top: 38%; background: transparent; font-size: 11cqw; font-weight: 900;
+    letter-spacing: .08em; color: #ffd75e;
+    -webkit-text-stroke: .3cqw #5b3a00;
+    text-shadow: 0 .6cqw 2.4cqw rgba(0,0,0,.7);
+  }
+  .banner.winword.multi { font-size: 7cqw; line-height: 1.35; }
   .final {
     position: absolute; inset: 0; background: rgba(5,10,8,.86); z-index: 40;
     display: none; flex-direction: column; align-items: center; justify-content: center;
@@ -279,11 +288,18 @@
      keeps the bottom of the table (the revealed hand) readable. */
   #winPanel {
     position: absolute; inset: 0; z-index: 35; display: none;
-    flex-direction: column; align-items: center;
+    flex-direction: column; align-items: center; opacity: 0;
     padding-top: 7cqw; pointer-events: none; color: #f2f4f8;
     background: linear-gradient(rgba(4,8,12,.88) 0%, rgba(4,8,12,.82) 62%,
                                 rgba(4,8,12,.30) 100%);
     text-shadow: 0 .3cqw 1.2cqw rgba(0,0,0,.8);
+  }
+  /* The panel stays transparent while the revealed hand and the
+     ツモ / ロン / 流し満貫 word are shown, then fades in slowly.
+     Delay / duration are set inline from the JS timing constants. */
+  @keyframes win-panel-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
   }
   .wp-title { font-size: 9cqw; font-weight: 700; letter-spacing: .04em; white-space: nowrap; }
   .wp-sub { font-size: 3.6cqw; color: #cbd5e0; margin: .6cqw 0 2.2cqw; white-space: nowrap; }
@@ -657,6 +673,7 @@ function freshKyoku() {
     riichi: [false, false, false], pendingReach: -1, lastRiver: null,
     drawTenpai: null, pendingWin: null, winInfo: {}, reveal: {}, revealPai: {},
     turn: -1, discardAnim: null, drawnOut: [false, false, false],
+    rinshanActor: -1,
   };
 }
 function seatName(p) {
@@ -701,6 +718,18 @@ const flightCleanups = new Set();
 // pump rendered the next discard the instant the previous
 // flight started, and the motions overlapped.
 const FLIGHT_DWELL_MS = 180;
+
+// Live-play pacing on top of the flight dwell. A bot's drawn tile
+// stays visible for a beat before its discard / call / nuki is
+// processed, so consecutive discards are ~400ms apart instead of
+// ~180ms when the bot answers instantly. Rinshan draws get no
+// extra beat (the kan / nuki presentation already provides one),
+// and the human's own draw / response requests are never delayed
+// beyond the existing flight dwell.
+const BOT_TSUMO_PACE_MS = 220;
+const BOT_CALL_PACE_MS = 300;        // bot pon / daiminkan -> discard
+const BOT_RINSHAN_CALL_PACE_MS = 220; // bot ankan / kakan / nuki -> rinshan
+const RIICHI_AUTO_PACE_MS = 180;     // own riichi auto-tsumogiri beat
 
 function captureFlightSource(e) {
   let el = null, origin = null;
@@ -1117,7 +1146,7 @@ function onEvent(e) {
   const dwell = applyEvent(e);
   render();
   if (pendingFlight) { runFlight(pendingFlight); pendingFlight = null; }
-  return calls && flyCall(e, calls) ? FLIGHT_DWELL_MS : dwell;
+  return calls && flyCall(e, calls) ? Math.max(dwell, FLIGHT_DWELL_MS) : dwell;
 }
 
 function applyEvent(e) {
@@ -1138,12 +1167,19 @@ function applyEvent(e) {
       setStatus('対局中…');
       break;
     }
-    case 'tsumo':
+    case 'tsumo': {
       S.remaining--;
       S.turn = e.actor;
       if (e.actor === S.me) S.myDrawn = e.pai;
       else { S.counts[e.actor]++; S.drawnOut[e.actor] = true; }
+      // Bot pacing: hold the drawn tile on screen briefly before
+      // the bot's action is processed. A rinshan draw already
+      // follows the kan / nuki presentation, so it gets no beat.
+      if (!replay && e.actor !== S.me && e.actor !== S.rinshanActor)
+        dwell = BOT_TSUMO_PACE_MS;
+      if (e.actor === S.rinshanActor) S.rinshanActor = -1;
       break;
+    }
     case 'reach':
       S.turn = e.actor;
       S.pendingReach = e.actor;
@@ -1209,6 +1245,8 @@ function applyEvent(e) {
     case 'pon':
     case 'daiminkan': {
       S.turn = e.actor;
+      dwell = !replay && e.actor !== S.me ? BOT_CALL_PACE_MS : FLIGHT_DWELL_MS;
+      if (e.type === 'daiminkan') S.rinshanActor = e.actor;
       showCall(e.type === 'pon' ? 'ポン' : 'カン');
       S.melds[e.actor].push({
         kind: e.type, from: e.target, called: e.pai,
@@ -1224,6 +1262,9 @@ function applyEvent(e) {
     case 'ankan':
       S.turn = e.actor;
       S.drawnOut[e.actor] = false;
+      dwell = !replay && e.actor !== S.me
+        ? BOT_RINSHAN_CALL_PACE_MS : FLIGHT_DWELL_MS;
+      S.rinshanActor = e.actor;
       showCall('カン');
       S.melds[e.actor].push({ kind: 'ankan', from: -1, called: null, tiles: e.consumed.slice() });
       if (e.actor === S.me) removeFromMyTiles(e.consumed);
@@ -1232,6 +1273,9 @@ function applyEvent(e) {
     case 'kakan': {
       S.turn = e.actor;
       S.drawnOut[e.actor] = false;
+      dwell = !replay && e.actor !== S.me
+        ? BOT_RINSHAN_CALL_PACE_MS : FLIGHT_DWELL_MS;
+      S.rinshanActor = e.actor;
       showCall('カン');
       const t = tileType(e.pai);
       const m = S.melds[e.actor].find((x) => x.kind === 'pon' && tileType(x.called) === t);
@@ -1248,6 +1292,9 @@ function applyEvent(e) {
     }
     case 'nukidora':
       S.drawnOut[e.actor] = false;
+      dwell = !replay && e.actor !== S.me
+        ? BOT_RINSHAN_CALL_PACE_MS : FLIGHT_DWELL_MS;
+      S.rinshanActor = e.actor;
       S.nuki[e.actor]++;
       if (e.actor === S.me) removeFromMyTiles(['N']);
       else S.counts[e.actor]--;
@@ -1300,7 +1347,7 @@ function applyEvent(e) {
           title: '流し満貫 ' + pts + '点∀',
           sub: windName(e.nagashi) + ' ' + seatName(e.nagashi),
           rows: [['流し満貫', '']],
-        }], deltas, finalScores, [e.nagashi]);
+        }], deltas, finalScores, [e.nagashi], '流し満貫');
         S.scores = finalScores;
         dwell = WIN_DWELL_MS;
         break;
@@ -1363,9 +1410,15 @@ function moveLines(deltas) {
 }
 
 /* ---- Tenhou-style win / nagashi result panel ---- */
-// Dwell for the result panel: 4s (was 3s for the old banner) so
-// the yaku list is readable; auto-advances, no OK button.
-const WIN_DWELL_MS = 4000;
+// Presentation timing: first the revealed hand plus the word
+// ツモ / ロン / 流し満貫 for 1.5s, then the result panel fades
+// in over 0.8s and stays fully readable for 4s (the old dwell)
+// before auto-advancing. No OK button.
+const WIN_PANEL_DELAY_MS = 1500;
+const WIN_PANEL_FADE_MS = 800;
+const WIN_PANEL_READ_MS = 4000;
+const WIN_DWELL_MS = WIN_PANEL_DELAY_MS + WIN_PANEL_FADE_MS + WIN_PANEL_READ_MS;
+let winPanelTimer = null;
 
 function windName(p) {
   return { E: '東', S: '南', W: '西' }[windOf(p)];
@@ -1431,9 +1484,15 @@ function yakuRows(info) {
 
 // blocks: [{title, sub, rows}] (two on a double ron); moves and
 // finalScores are per-seat; winners get the highlighted row.
-function showWinPanel(blocks, moves, finalScores, winners) {
+// bannerText (ツモ / ロン / 流し満貫) is shown over the revealed
+// hand first; the panel itself fades in after WIN_PANEL_DELAY_MS.
+function showWinPanel(blocks, moves, finalScores, winners, bannerText) {
   hideCallBanner();
-  $('banner').style.display = 'none';
+  const banner = $('banner');
+  banner.textContent = bannerText || '';
+  banner.classList.toggle('winword', !!bannerText);
+  banner.classList.toggle('multi', !!bannerText && bannerText.includes('\n'));
+  banner.style.display = bannerText ? 'block' : 'none';
   let html = '';
   for (const b of blocks) {
     html += '<div class="wp-title">' + b.title + '</div>' +
@@ -1452,8 +1511,24 @@ function showWinPanel(blocks, moves, finalScores, winners) {
   const panel = $('winPanel');
   panel.innerHTML = html;
   panel.style.display = 'flex';
+  panel.style.opacity = '0';
+  panel.style.animation = 'none';
+  void panel.offsetWidth; // restart the fade-in animation
+  panel.style.animation = 'win-panel-in ' + WIN_PANEL_FADE_MS +
+    'ms ease-out ' + WIN_PANEL_DELAY_MS + 'ms forwards';
+  if (winPanelTimer) clearTimeout(winPanelTimer);
+  winPanelTimer = setTimeout(() => {
+    winPanelTimer = null;
+    if (panel.style.display === 'flex') banner.style.display = 'none';
+  }, WIN_PANEL_DELAY_MS + WIN_PANEL_FADE_MS);
 }
-function hideWinPanel() { $('winPanel').style.display = 'none'; }
+function hideWinPanel() {
+  if (winPanelTimer) { clearTimeout(winPanelTimer); winPanelTimer = null; }
+  const panel = $('winPanel');
+  panel.style.display = 'none';
+  panel.style.opacity = '0';
+  panel.style.animation = 'none';
+}
 
 // Settles a win once the final scores are known: updates the score
 // chips, shows the Tenhou-style result panel, and returns the
@@ -1487,7 +1562,11 @@ function finishWin(finalScores) {
       rows: yakuRows(info),
     };
   });
-  showWinPanel(blocks, moves, finalScores, pw.wins.map((w) => w.actor));
+  const bannerText = pw.wins.length > 1
+    ? pw.wins.map((w) => seatName(w.actor) + ' ロン').join('\n')
+    : (pw.wins[0].actor === pw.wins[0].target ? 'ツモ' : 'ロン');
+  showWinPanel(blocks, moves, finalScores,
+               pw.wins.map((w) => w.actor), bannerText);
   render();
   return WIN_DWELL_MS;
 }
@@ -1503,9 +1582,16 @@ function setStatus(t, mine) {
 function showBanner(t) {
   hideCallBanner(); // the win / draw presentation wins the screen
   hideWinPanel();
-  const b = $('banner'); b.textContent = t; b.style.display = 'block';
+  const b = $('banner');
+  b.classList.remove('winword', 'multi');
+  b.textContent = t; b.style.display = 'block';
 }
-function hideBanner() { $('banner').style.display = 'none'; hideWinPanel(); }
+function hideBanner() {
+  const b = $('banner');
+  b.style.display = 'none';
+  b.classList.remove('winword', 'multi');
+  hideWinPanel();
+}
 
 /* Pon / kan shout banner: big text that pops in and fades out
    (~1s). All kans are just 「カン」-- daiminkan / ankan / kakan
@@ -1879,6 +1965,21 @@ function patchFullLog(log) {
 // including during riichi.
 let settings = { autoWin: false, noCalls: false, autoNuki: false };
 
+// The riichi auto-tsumogiri is paced by RIICHI_AUTO_PACE_MS so
+// the drawn tile is visible for a beat before it is discarded,
+// matching the bot tempo. Only the forced discard is delayed;
+// any real decision (tsumo / nuki / ankan / kakan) is presented
+// immediately.
+let autoPaceReq = null, autoPaceTimer = null;
+function isRiichiAutoTsumogiri(req) {
+  if (!req || req.kind !== 'draw') return false;
+  const o = req.options || {};
+  const view = req.view;
+  return !!(view?.riichi?.[view.self] && !o.tsumo && !o.nuki &&
+    !(o.ankan && o.ankan.length) && !(o.kakan && o.kakan.length) &&
+    !o.kyushu && (o.discards || []).length);
+}
+
 function paintToggle(b, label, on) {
   b.textContent = label + '：' + (on ? 'ON' : 'OFF');
   b.classList.toggle('on', on);
@@ -1899,7 +2000,7 @@ function buildToggles() {
     const b = mkBtn('', () => {
       settings[key] = !settings[key];
       paintToggle(b, label, settings[key]);
-      const acted = maybeAutoAct();
+      const acted = autoPaceReq === currentReq ? false : maybeAutoAct();
       if (!acted && key === 'noCalls' && currentReq?.kind === 'discard_response')
         renderResponseActions(currentReq);
       render();
@@ -1984,6 +2085,8 @@ function pumpQueue() {
 }
 
 function sendAction(obj) {
+  if (autoPaceTimer) { clearTimeout(autoPaceTimer); autoPaceTimer = null; }
+  autoPaceReq = null;
   if (!sab) return;
   const bytes = new TextEncoder().encode(JSON.stringify(obj));
   sabU8.set(bytes, 8);
@@ -2009,6 +2112,7 @@ function clearSelection() {
 
 function onTileClick(name, idx) {
   if (!currentReq || currentReq.kind !== 'draw') return;
+  if (autoPaceReq === currentReq) return; // forced tsumogiri is pacing
   const opt = currentReq.options.discards.find((d) => d.pai === name);
   if (!opt) return;
   if (riichiArmed && !opt.riichi) return; // only declaring tiles are live
@@ -2058,7 +2162,24 @@ function onRequest(req) {
       if (ap !== undefined) S.turn = ap;
     }
   }
+  if (isRiichiAutoTsumogiri(req)) {
+    // Pace the forced discard so the drawn tile is seen first.
+    autoPaceReq = req;
+    setStatus('立直中…', true);
+    render();
+    autoPaceTimer = setTimeout(() => {
+      autoPaceTimer = null;
+      if (currentReq !== req) return;
+      autoPaceReq = null;
+      if (!maybeAutoAct()) presentRequest(req);
+    }, RIICHI_AUTO_PACE_MS);
+    return;
+  }
   if (maybeAutoAct()) return; // consumed by an auto-play setting
+  presentRequest(req);
+}
+
+function presentRequest(req) {
   if (req.kind === 'draw') {
     const bar = $('actions');
     bar.innerHTML = '';
