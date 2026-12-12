@@ -249,7 +249,15 @@ async function checkWorkerMessages(failures) {
   const live = run('S'), snapshot = run('oppHands');
   byId.replayBtn.click();
   const forward = () => byId.nextEvent.click();
-  const myWait = () => byId.waits.children.find(t => t.textContent.includes('あなた'))?.textContent;
+  // Wait panel rows: [seat label, (tile img, "N枚")...]. Flatten
+  // my row back to "P（0枚）" form for the assertions below.
+  const myWait = () => {
+    const row = byId.waits.children.find(t => t.children[0]?.textContent.includes('あなた'));
+    if (!row) return '';
+    return row.children.slice(1)
+      .map(it => it.children[0].children[0].alt + '（' + it.children[1].textContent + '）')
+      .join(' ');
+  };
   assert(run('replay.pos === 2 && replay.open && !backs("handR") && !backs("handL")') &&
     byId.final.style.display === 'none' && !byId.replayBar.hidden && byId.prevEvent.disabled &&
     myWait().includes('P（0枚）') && byId.waits.children.length === 2, 'review starts open at first deal');
@@ -1069,12 +1077,70 @@ onRequest({kind:'draw', options:{discards:[{pai:'P',riichi:true}]}});
 for (const armed of [false,true]) {
   if (armed) $id('actions').children[0].click();
   $id('hand0').children[13].click();
-  assert($id('waits').children[0]?.textContent.includes('P（0枚）'),
-    'K: selected discard counted even in reach mode');
+  const waitRowK = $id('waits').children[0];
+  assert(waitRowK?.children[0].textContent.includes('あなたの待ち') &&
+    waitRowK.children[1].children[0].children[0].alt === 'P' &&
+    waitRowK.children[1].children[1].textContent === '0枚',
+    'K: wait panel shows tile image + 0枚, selected discard counted even in reach mode');
   clearSelection();
   assert(!$id('waits').children.length, 'K: deselect clears waits');
 }
 currentReq = null; riichiArmed = false;
+
+/* ---- L: karakiri (空切り) is tedashi, drawn instance is tsumogiri ---- */
+S = freshKyoku(); S.me = 0;
+pendingMyDiscard = null; myDahaiSeq = 0; karakiriSeqs = new Set();
+startKyoku(['3p','3p','7s','9s','2m','4m','6m','8m','1p','9p','E','F','5s']);
+onEvent({ type: 'tsumo', actor: 0, pai: '3p' });
+const discardsL = ['3p','7s','9s','2m','4m','6m','8m','1p','9p','E','F','5s']
+  .map((p) => ({ pai: p, riichi: false }));
+const reqL = () => onRequest({ kind: 'draw', options: { discards: discardsL,
+  tsumo: false, nuki: false, ankan: [], kakan: [], kyushu: false } });
+const handIdxOf = (pai, drawn) => $id('hand0').children
+  .map((t, i) => (t.children[0]?.alt === pai &&
+    t.classList.contains('drawn') === drawn ? i : -1))
+  .filter((i) => i >= 0);
+reqL();
+// Tap a HAND copy of 3p twice: karakiri.
+let idxL = handIdxOf('3p', false)[0];
+$id('hand0').children[idxL].click();
+$id('hand0').children[idxL].click();
+assert(pendingMyDiscard && pendingMyDiscard.pai === '3p' &&
+  pendingMyDiscard.fromDrawn === false,
+  'L: hand-instance discard recorded as not-from-drawn');
+// The engine still calls it tsumogiri (type equality); UI must
+// reclassify to tedashi everywhere.
+onEvent({ type: 'dahai', actor: 0, pai: '3p', tsumogiri: true });
+assert(S.rivers[0][0].tsumogiri === false,
+  'L: karakiri river tile is tedashi (not greyed)');
+assert(lastFlight.origin === 'hand' && lastFlight.tsumogiri === false,
+  'L: karakiri flight leaves from the hand, got ' + JSON.stringify(lastFlight));
+assert(S.myDrawn === null && S.myHand.length === 13 &&
+  S.myHand.filter((n) => n === '3p').length === 2,
+  'L: drawn tile merges into the hand after karakiri');
+// Now draw 3p again and tap the DRAWN instance: true tsumogiri.
+onEvent({ type: 'tsumo', actor: 0, pai: '3p' });
+reqL();
+idxL = handIdxOf('3p', true)[0];
+$id('hand0').children[idxL].click();
+$id('hand0').children[idxL].click();
+assert(pendingMyDiscard && pendingMyDiscard.fromDrawn === true,
+  'L: drawn-instance discard recorded as from-drawn');
+onEvent({ type: 'dahai', actor: 0, pai: '3p', tsumogiri: true });
+assert(S.rivers[0][1].tsumogiri === true && lastFlight.origin === 'drawn',
+  'L: drawn instance stays tsumogiri');
+// The fulllog patch flips only the karakiri dahai (own seq 0).
+const logL = [
+  { type: 'dahai', actor: 0, pai: '3p', tsumogiri: true },
+  { type: 'dahai', actor: 1, pai: '3p', tsumogiri: true },
+  { type: 'dahai', actor: 0, pai: '3p', tsumogiri: true },
+].map((e) => JSON.stringify(e)).join('\n') + '\n';
+onEvent({ type: 'fulllog', log: logL });
+const patchedL = S.fullLog.trim().split('\n').map((l) => JSON.parse(l));
+assert(patchedL[0].tsumogiri === false && patchedL[1].tsumogiri === true &&
+  patchedL[2].tsumogiri === true,
+  'L: fulllog karakiri patched to tedashi, others untouched');
+currentReq = null;
 
 JSON.stringify(failures);
 `;

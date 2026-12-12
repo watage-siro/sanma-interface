@@ -297,11 +297,32 @@
     display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; align-items: center;
   }
   .end-buttons button { padding: 2cqw; font-size: 3.6cqw; }
-  #replayBar, #waits { width: min(96vmin, 720px); }
+  #replayBar { width: min(96vmin, 720px); }
   #position { font-variant-numeric: tabular-nums; }
   #handToggle[aria-pressed="false"] { background: #374151; }
-  #waits { color: #fbd38d; line-height: 1.6; }
+  /* Wait panel (Majsoul style): a dark panel floating just above
+     the self hand, wait tiles as images with the remaining count
+     under each. Pointer-transparent so it never blocks a discard
+     tap; it only shows on a tenpai selection / in replay. */
+  #waits {
+    position: absolute; left: 50%; bottom: 10.2cqw;
+    transform: translateX(-50%); z-index: 15; pointer-events: none;
+    display: flex; flex-direction: column; gap: .8cqw; align-items: center;
+  }
   #waits:empty, body.review #actions, body.review #toggles { display: none; }
+  .wait-row {
+    display: flex; align-items: center; gap: .7cqw;
+    background: rgba(8, 18, 24, .9); border: 1px solid rgba(255,255,255,.28);
+    border-radius: 1.4cqw; padding: .9cqw 1.4cqw;
+  }
+  .wait-seat {
+    color: #fbd38d; font-size: 2.8cqw; font-weight: 700; white-space: nowrap;
+  }
+  .wait-item { display: flex; flex-direction: column; align-items: center; gap: .35cqw; }
+  .wait-count {
+    background: #2456c8; color: #fff; font-size: 2.3cqw; line-height: 1.25;
+    border-radius: .6cqw; padding: .1cqw .9cqw; white-space: nowrap;
+  }
   .center { cursor: pointer; }
   .banner { pointer-events: none; }
   .pond .tile.dora::after { top: 9%; right: 9%; }
@@ -338,6 +359,7 @@
   <div class="hand left" id="handL"></div>
   <div class="hand right" id="handR"></div>
   <div class="hand self" id="hand0"></div>
+  <div id="waits" aria-live="polite"></div>
   <div class="callbanner" id="callBanner"></div>
   <div class="banner" id="banner"></div>
   <div class="final" id="opening" style="display:flex">
@@ -364,7 +386,6 @@
 </div>
 <div id="analysis" aria-live="polite" hidden></div>
 <div id="actions"></div>
-<div id="waits" aria-live="polite"></div>
 
 <script>
 'use strict';
@@ -482,9 +503,24 @@ function renderWaits() {
     }
     const waits = waitsFor(hand, S.melds[p]);
     if (!waits.length) continue;
+    // Majsoul-style panel row: seat label, then each wait as a
+    // tile image with its remaining count (0 included) under it.
     const row = document.createElement('div');
-    row.textContent = seatName(p) + 'の待ち　' +
-      waits.map(n => n + '（' + left[tileType(n)] + '枚）').join(' ');
+    row.className = 'wait-row';
+    const cap = document.createElement('span');
+    cap.className = 'wait-seat';
+    cap.textContent = seatName(p) + 'の待ち';
+    row.appendChild(cap);
+    for (const n of waits) {
+      const item = document.createElement('div');
+      item.className = 'wait-item';
+      item.appendChild(tileEl(n, 'sz-pond', undefined, true));
+      const cnt = document.createElement('span');
+      cnt.className = 'wait-count';
+      cnt.textContent = left[tileType(n)] + '枚';
+      item.appendChild(cnt);
+      row.appendChild(item);
+    }
     box.appendChild(row);
   }
 }
@@ -1033,6 +1069,17 @@ function applyEvent(e) {
       }
       break;
     case 'dahai': {
+      if (!replay && e.actor === S.me) {
+        // Karakiri reclassification (see pendingMyDiscard): the
+        // tapped instance, not the tile type, decides tedashi.
+        const seq = myDahaiSeq++;
+        if (pendingMyDiscard && pendingMyDiscard.pai === e.pai &&
+            !pendingMyDiscard.fromDrawn && e.tsumogiri) {
+          e = { ...e, tsumogiri: false };
+          karakiriSeqs.add(seq);
+        }
+        pendingMyDiscard = null;
+      }
       if (!replay) {
         // Capture the discard's origin BEFORE the render replaces
         // the hand: tsumogiri leaves from the separated drawn tile
@@ -1183,7 +1230,7 @@ function applyEvent(e) {
       else showFinal();
       break;
     case 'fulllog':
-      S.fullLog = e.log;
+      S.fullLog = patchFullLog(e.log);
       $('replayBtn').disabled = $('logBtn').disabled = false;
       if (S.over) showFinal();
       break;
@@ -1300,7 +1347,7 @@ function render() {
   // on a redraw.
   for (const id of ['doraPanel', 'pond0', 'pondR', 'pondL',
                     'hand0', 'handR', 'handL',
-                    'melds0', 'meldsR', 'meldsL'])
+                    'melds0', 'meldsR', 'meldsL', 'waits'])
     harvestImgs($(id));
   renderCenter(); renderDora(); renderPonds(); renderHands(); renderMelds(); renderWaits();
 }
@@ -1600,6 +1647,35 @@ let gameId = 0;
 let currentReq = null, riichiArmed = false;
 let selIdx = -1, selTime = 0; // selected hand-tile instance (render index)
 
+// Karakiri (空切り): discarding a hand copy of the tile just
+// drawn. The engine cannot see it -- an Action carries only the
+// tile type (+red), so its dahai event marks any discard equal
+// to the drawn tile tsumogiri. The UI knows which INSTANCE was
+// tapped, so it records that here and, when the matching dahai
+// arrives, reclassifies a hand-instance discard as tedashi for
+// the river colour, the flight origin and the hand bookkeeping,
+// and patches the same flag in the fulllog (replay + download).
+// Bot seats and the riichi auto-tsumogiri are untouched.
+let pendingMyDiscard = null; // {pai, fromDrawn} awaiting its dahai
+let myDahaiSeq = 0;          // own dahai count this game (live)
+let karakiriSeqs = new Set(); // myDahaiSeq values to patch in fulllog
+function patchFullLog(log) {
+  if (!karakiriSeqs.size || !S) return log;
+  let seq = 0;
+  return log.split('\n').map((line) => {
+    if (!line.trim()) return line;
+    let e;
+    try { e = JSON.parse(line); } catch (_) { return line; }
+    if (e.type === 'dahai' && e.actor === S.me) {
+      if (karakiriSeqs.has(seq++) && e.tsumogiri) {
+        e.tsumogiri = false;
+        return JSON.stringify(e);
+      }
+    }
+    return line;
+  }).join('\n');
+}
+
 /* ================= auto-play settings ================= */
 // Toggleable from the bar above the table at any time; all OFF
 // by default. autoWin: tsumo / ron are taken automatically.
@@ -1669,6 +1745,7 @@ function maybeAutoAct() {
       const d = (o.discards || []).find((x) => x.pai === view.drawn) ||
                 (o.discards || [])[0];
       if (d) {
+        pendingMyDiscard = { pai: d.pai, fromDrawn: true };
         sendAction({ action: 'discard', pai: d.pai });
         return true;
       }
@@ -1748,6 +1825,13 @@ function onTileClick(name, idx) {
   const now = Date.now();
   if (selIdx === idx && now - selTime <= 450) {
     selIdx = -1;
+    // The drawn tile renders after the sorted hand, so its
+    // instance index is the hand length; anything below it is a
+    // hand copy (karakiri when it matches the drawn tile).
+    pendingMyDiscard = {
+      pai: name,
+      fromDrawn: !!S.myDrawn && idx === S.myHand.length,
+    };
     if (riichiArmed) sendAction({ action: 'riichi', pai: name });
     else sendAction({ action: 'discard', pai: name });
     return;
@@ -1907,6 +1991,9 @@ function init() {
     riichiArmed = false;
     selIdx = -1;
     selTime = 0;
+    pendingMyDiscard = null;
+    myDahaiSeq = 0;
+    karakiriSeqs = new Set();
     hideCallBanner();
     for (const cleanup of flightCleanups) cleanup();
     pendingFlight = lastFlight = null;
