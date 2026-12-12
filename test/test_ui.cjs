@@ -6,8 +6,11 @@
 // stub (no init()/Worker: the driver calls onEvent/onRequest
 // directly) and checks these behaviours:
 //   A. A hora_detail event reveals the winner's hand face-up for
-//      the win presentation, the banner shows "N符M飜" (or 役満),
-//      and the reveal clears at the next kyoku.
+//      the win presentation, the Tenhou-style panel shows
+//      "N符M飜 P点" (or 役満), yaku rows and seat deltas, and the
+//      reveal clears at the next kyoku. M covers mangan /
+//      nagashi panels and title tiers; the replay section covers
+//      << >> decision jumps and long-press step repeat.
 //   B. Hand-tile selection is per tile INSTANCE: with three copies
 //      of the same tile, tapping one floats only that one; tapping
 //      another copy moves the selection (no discard); tapping the
@@ -100,7 +103,7 @@ class El {
     (this._listeners[type] = this._listeners[type] || []).push(fn);
   }
   click() {
-    for (const fn of this._listeners.click || []) fn({ target: this, stopPropagation: () => { this.stopped = true; } });
+    for (const fn of this._listeners.click || []) fn({ target: this, preventDefault: () => {}, stopPropagation: () => { this.stopped = true; } });
   }
   closest(sel) {
     let n = this;
@@ -132,6 +135,8 @@ const sandbox = {
   console,
   setTimeout,
   clearTimeout,
+  setInterval,
+  clearInterval,
   requestAnimationFrame: (cb) => { cb(0); return 0; },
   cancelAnimationFrame: () => {},
   TextEncoder,
@@ -334,6 +339,37 @@ async function checkWorkerMessages(failures) {
   forward(); forward();
   assert(byId.nextEvent.disabled && byId.banner.textContent.includes('終局') &&
     byId.final.style.display === 'none', 'end game stays in review');
+  // << >> jump between my decision points (here: my dahai at pos 12).
+  assert(byId.nextDecision.disabled && !byId.prevDecision.disabled,
+    'no next decision at the end');
+  byId.prevDecision.click();
+  assert(run('replay.pos === 12') && !byId.analyzeBtn.disabled &&
+    byId.prevDecision.disabled && byId.nextDecision.disabled,
+    '<< lands on my discard decision');
+  byId.nextEvent.click(); byId.nextEvent.click();
+  assert(run('replay.pos === 14') && !byId.prevDecision.disabled,
+    'stepping past the decision re-enables <<');
+  byId.prevDecision.click();
+  assert(run('replay.pos === 12'), '<< returns to the decision');
+  // Long-press repeat on the step buttons: press steps once, the
+  // trailing click is suppressed, holding repeats fast, release
+  // stops it.
+  const press = (el, type) =>
+    (el._listeners[type] || []).forEach(fn => fn({ preventDefault() {} }));
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  press(byId.nextEvent, 'pointerdown');
+  assert(run('replay.pos === 13'), 'press steps once');
+  press(byId.nextEvent, 'pointerup');
+  byId.nextEvent.click();
+  assert(run('replay.pos === 13'), 'trailing click suppressed');
+  await sleep(20);
+  press(byId.nextEvent, 'pointerdown');
+  await sleep(460);
+  const heldPos = run('replay.pos');
+  assert(heldPos >= 16, 'holding repeats fast, pos=' + heldPos);
+  press(byId.nextEvent, 'pointerup');
+  await sleep(160);
+  assert(run('replay.pos') === heldPos, 'release stops the repeat');
   event(oldGame, { type: 'result', violations: 0, fallbacks: 0 });
   drain();
   assert(run('!!replay && !!replay.live.result'), 'late result belongs to live game');
@@ -466,7 +502,8 @@ startKyoku(HAND13);
 let srcs = imgSrcs($id('handR'));
 assert(srcs.length === 13 && srcs.every((s) => s.includes('Back')),
   'A: opponent hand should start as 13 backs, got ' + JSON.stringify(srcs));
-onEvent({ type: 'hora_detail', actor: 1, han: 2, fu: 30, yakuman: 0,
+onEvent({ type: 'hora_detail', actor: 1, han: 3, fu: 40, yakuman: 0,
+  yaku: [{name:'yakuhai:F',han:1}], dora: 2, akadora: 0, nukidora: 0, uradora: 0,
   tehai: ['1m','2m','3m','4p','5p','6p','7s','8s','9s','2s','3s'],
   pai: '4s' });
 onEvent({ type: 'hora', actor: 1, target: 0, pai: '4s',
@@ -479,9 +516,15 @@ assert(srcs.every((s) => !s.includes('Back')),
   'A: revealed hand must be face-up, got ' + JSON.stringify(srcs));
 assert(srcs[srcs.length - 1].includes('Sou4'),
   'A: last revealed tile should be the winning tile 4s, got ' + srcs[srcs.length - 1]);
-const bannerA = $id('banner').textContent;
-assert(bannerA.includes('30符2飜'), 'A: banner should show 30符2飜: ' + bannerA);
-assert(bannerA.includes('8000点'), 'A: banner should show 8000点: ' + bannerA);
+const panelA = $id('winPanel').innerHTML;
+assert($id('winPanel').style.display === 'flex',
+  'A: win panel should be up');
+assert(panelA.includes('40符3飜 8000点'), 'A: panel title: ' + panelA);
+assert(panelA.includes('役牌 發') && panelA.includes('ドラ') &&
+  panelA.includes('2飜'), 'A: yaku + dora rows: ' + panelA);
+assert(panelA.includes('ロン（放銃') && panelA.includes('+8000') &&
+  panelA.includes('-8000') && panelA.includes('43000'),
+  'A: ron sub-line and seat deltas: ' + panelA);
 startKyoku(HAND13);
 srcs = imgSrcs($id('handR'));
 assert(srcs.length === 13 && srcs.every((s) => s.includes('Back')),
@@ -490,6 +533,7 @@ assert(srcs.length === 13 && srcs.every((s) => s.includes('Back')),
 /* ---- A2: tsumo yakuman reveal (left seat) ---- */
 onEvent({ type: 'tsumo', actor: 2, pai: '?' });
 onEvent({ type: 'hora_detail', actor: 2, han: 13, fu: 0, yakuman: 1,
+  yaku: [{name:'kokushi musou',han:13}],
   tehai: ['1m','9m','1p','9p','1s','9s','E','S','W','N','P','F','C'],
   pai: 'N' });
 onEvent({ type: 'hora', actor: 2, target: 2, pai: 'N',
@@ -497,9 +541,9 @@ onEvent({ type: 'hora', actor: 2, target: 2, pai: 'N',
 srcs = imgSrcs($id('handL'));
 assert(srcs.length === 14 && srcs.every((s) => !s.includes('Back')),
   'A2: tsumo winner hand should be revealed (14 tiles), got ' + srcs.length);
-const bannerA2 = $id('banner').textContent;
-assert(bannerA2.includes('役満'), 'A2: banner should show 役満: ' + bannerA2);
-assert(bannerA2.includes('24000点'), 'A2: banner should show 24000点: ' + bannerA2);
+const panelA2 = $id('winPanel').innerHTML;
+assert(panelA2.includes('役満 24000点∀'), 'A2: yakuman tsumo title: ' + panelA2);
+assert(panelA2.includes('国士無双'), 'A2: yakuman yaku row: ' + panelA2);
 
 /* ---- B: per-instance selection ---- */
 S = freshKyoku(); S.me = 0;
@@ -878,8 +922,8 @@ onEvent({ type: 'hora_detail', actor: 2, han: 2, fu: 30, yakuman: 0,
 onEvent({ type: 'hora', actor: 2, target: 1, pai: '4s',
   deltas: [0, -8000, 8000] });
 onEvent({ type: 'hora_scores', scores: [35000, 27000, 43000] });
-assert($id('banner').style.display === 'block',
-  'G2: win banner should be up before the priority check');
+assert($id('winPanel').style.display === 'flex',
+  'G2: win panel should be up before the priority check');
 onEvent({ type: 'pon', actor: 0, target: 1, pai: '4s',
   consumed: ['4s', '4s'] });
 assert(cb.style.display !== 'block',
@@ -1021,10 +1065,13 @@ onEvent({ type:'hands', tehai:[ready13,ready13,HAND13], drawn:[] });
 render();
 const backs = id => imgSrcs($id(id)).every(s => s.includes('Back'));
 assert(!togBtn('showHands') && backs('handR'), 'J: live snapshots stay hidden');
-for (const reason of ['nagashi mangan','suukaikan','kyushu kyuhai']) {
+for (const reason of ['suukaikan','kyushu kyuhai']) {
   assert(onEvent({type:'ryukyoku', reason, tenpai:[true,true,false]}) === 3000 &&
     backs('handR'), 'J: special draw ' + reason);
 }
+assert(onEvent({type:'ryukyoku', reason:'nagashi mangan', nagashi:1,
+  deltas:[-4000,8000,-4000], scores:[31000,43000,31000]}) === WIN_DWELL_MS &&
+  backs('handR'), 'J: nagashi panel dwell, no reveal');
 assert(onEvent({type:'ryukyoku', reason:'exhaustive', tenpai:[true,true,false]}) === 5000 &&
   !backs('handR') && backs('handL'), 'J: only tenpai opponents open on exhaustive draw');
 assert($id('handR').children.some(w => w.children[0].classList.contains('dora')),
@@ -1142,6 +1189,40 @@ assert(patchedL[0].tsumogiri === false && patchedL[1].tsumogiri === true &&
   'L: fulllog karakiri patched to tedashi, others untouched');
 currentReq = null;
 
+/* ---- M: Tenhou-style result panel (mangan / nagashi) ---- */
+S = freshKyoku(); S.me = 0;
+startKyoku(HAND13);
+onEvent({ type: 'hora_detail', actor: 0, han: 5, fu: 30, yakuman: 0,
+  yaku: [{name:'riichi',han:1},{name:'ippatsu',han:1},{name:'menzen tsumo',han:1}],
+  dora: 1, akadora: 1, nukidora: 0, uradora: 0,
+  tehai: HAND13, pai: 'C' });
+const dwellM = onEvent({ type: 'hora', actor: 0, target: 0, pai: 'C',
+  deltas: [8000, -4000, -4000], scores: [43000, 31000, 31000] });
+const panelM = $id('winPanel').innerHTML;
+assert(panelM.includes('満貫 8000点∀'), 'M: mangan tsumo title: ' + panelM);
+assert(['立直','一発','門前清自摸和','ドラ','赤ドラ'].every((x) => panelM.includes(x)),
+  'M: yaku/dora rows: ' + panelM);
+assert(dwellM === WIN_DWELL_MS && WIN_DWELL_MS === 4000,
+  'M: win dwell 4s, got ' + dwellM);
+startKyoku(HAND13);
+assert($id('winPanel').style.display === 'none',
+  'M: panel clears at the next kyoku');
+// Nagashi mangan gets the same panel.
+const dwellN = onEvent({ type: 'ryukyoku', reason: 'nagashi mangan',
+  nagashi: 1, deltas: [-4000, 8000, -4000], scores: [31000, 43000, 31000] });
+const panelN = $id('winPanel').innerHTML;
+assert($id('winPanel').style.display === 'flex' &&
+  panelN.includes('流し満貫 8000点∀') && panelN.includes('+8000'),
+  'M: nagashi panel: ' + panelN);
+assert(dwellN === WIN_DWELL_MS, 'M: nagashi dwell 4s, got ' + dwellN);
+// Title tiers.
+assert(winTitle({han:6,fu:30}, 12000, false) === '跳満 12000点', 'M: haneman');
+assert(winTitle({han:4,fu:40}, 8000, false) === '満貫 8000点', 'M: kiriage-free mangan cap');
+assert(winTitle({han:13,fu:30,yakuman:1,kazoe:true}, 32000, true) === '数え役満 32000点∀',
+  'M: kazoe yakuman');
+assert(winTitle({han:26,fu:0,yakuman:2}, 64000, false) === 'ダブル役満 64000点',
+  'M: double yakuman');
+
 JSON.stringify(failures);
 `;
 
@@ -1192,8 +1273,8 @@ const driver2 = String.raw`
   onEvent({ type: 'hora', actor: 2, target: 1, pai: '4s',
     deltas: [0, -8000, 8000] });
   onEvent({ type: 'hora_scores', scores: [35000, 27000, 43000] });
-  A($id2('banner').style.display === 'block',
-    'H1: the win banner should be up before the priority check');
+  A($id2('winPanel').style.display === 'flex',
+    'H1: the win panel should be up before the priority check');
   hideCallBanner();
   onEvent({ type: 'reach', actor: 1 });
   A(cbH.style.display !== 'block',
@@ -1371,6 +1452,21 @@ if (/<header>[\s\S]*?<button[^>]*>[\s\S]*?<\/header>/.test(html))
   failures.push('Header must contain no game buttons');
 if (!html.includes("e.type === 'hands'"))
   failures.push('J: the page should consume hands snapshots');
+
+// iOS double-tap zoom / long-press callout suppression.
+if (!/name="viewport"[^>]*user-scalable=no/.test(html) ||
+    !/name="viewport"[^>]*maximum-scale=1/.test(html))
+  failures.push('iOS: viewport must disable user scaling');
+if (!/\*\s*\{[^}]*touch-action: manipulation/.test(html))
+  failures.push('iOS: touch-action manipulation must apply globally');
+if (!html.includes('-webkit-touch-callout: none'))
+  failures.push('iOS: long-press callout must be suppressed');
+if (!html.includes("addEventListener('dblclick'") ||
+    !html.includes("addEventListener('gesturestart'"))
+  failures.push('iOS: dblclick/gesturestart must be swallowed');
+for (const id of ['prevDecision', 'nextDecision', 'winPanel'])
+  if (!html.includes('id="' + id + '"'))
+    failures.push('markup must contain #' + id);
 
 if (failures.length) {
   for (const f of failures) console.log('FAIL:', f);

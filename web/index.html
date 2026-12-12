@@ -2,11 +2,15 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>sanmaAI 対戦</title>
 <style>
   :root { color-scheme: dark; }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
+  /* touch-action: manipulation kills iOS Safari's double-tap
+     zoom (which fired on discard double-taps and replay button
+     mashing) while keeping pan / pinch available. Combined
+     with the viewport's user-scalable=no for older Safari. */
+  * { box-sizing: border-box; margin: 0; padding: 0; touch-action: manipulation; }
   body {
     background: #10151c; color: #e8ecf1;
     font-family: "Hiragino Sans", "Noto Sans JP", sans-serif;
@@ -14,7 +18,11 @@
     min-height: 100vh; padding: 8px; gap: 8px;
     -webkit-user-select: none; user-select: none;
     -webkit-tap-highlight-color: transparent;
+    /* No iOS long-press callout / text selection anywhere: the
+       replay step buttons repeat on long-press. */
+    -webkit-touch-callout: none;
   }
+  button { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
   header {
     width: min(96vmin, 720px); display: flex; align-items: center;
     gap: 8px; flex-wrap: wrap;
@@ -265,6 +273,35 @@
     78% { opacity: 1; }
     100% { opacity: 0; scale: 1; }
   }
+  /* Tenhou-style win / nagashi result panel: big fu-han-points
+     title, yaku rows, then per-seat wind / name / score / delta.
+     No OK button -- it dwells and auto-advances. The gradient
+     keeps the bottom of the table (the revealed hand) readable. */
+  #winPanel {
+    position: absolute; inset: 0; z-index: 35; display: none;
+    flex-direction: column; align-items: center;
+    padding-top: 7cqw; pointer-events: none; color: #f2f4f8;
+    background: linear-gradient(rgba(4,8,12,.88) 0%, rgba(4,8,12,.82) 62%,
+                                rgba(4,8,12,.30) 100%);
+    text-shadow: 0 .3cqw 1.2cqw rgba(0,0,0,.8);
+  }
+  .wp-title { font-size: 9cqw; font-weight: 700; letter-spacing: .04em; white-space: nowrap; }
+  .wp-sub { font-size: 3.6cqw; color: #cbd5e0; margin: .6cqw 0 2.2cqw; white-space: nowrap; }
+  .wp-yaku { font-size: 4.2cqw; line-height: 1.5; min-width: 44cqw; }
+  .wp-yaku div { display: flex; justify-content: space-between; gap: 6cqw; }
+  .wp-yaku .wp-han { color: #fbd38d; }
+  .wp-seats {
+    margin-top: auto; margin-bottom: 11cqw; font-size: 4cqw; line-height: 1.55;
+    background: rgba(8,14,20,.72); border-radius: 1.6cqw; padding: 1.6cqw 3cqw;
+  }
+  .wp-seat { display: flex; gap: 2.6cqw; align-items: baseline; white-space: nowrap; }
+  .wp-seat .wp-wind { font-weight: 700; }
+  .wp-seat .wp-name { min-width: 14cqw; }
+  .wp-seat .wp-score { min-width: 13cqw; text-align: right; font-variant-numeric: tabular-nums; }
+  .wp-seat .wp-delta { min-width: 13cqw; text-align: right; font-variant-numeric: tabular-nums; }
+  .wp-seat .plus { color: #4fd8e8; }
+  .wp-seat .minus { color: #fc6b6b; }
+  .wp-seat.win { color: #fbd38d; font-weight: 700; }
   .final h2 { font-size: 5.4cqw; }
   .final table { border-collapse: collapse; }
   .final td, .final th { padding: .8cqw 2.4cqw; text-align: right; }
@@ -362,6 +399,7 @@
   <div id="waits" aria-live="polite"></div>
   <div class="callbanner" id="callBanner"></div>
   <div class="banner" id="banner"></div>
+  <div id="winPanel"></div>
   <div class="final" id="opening" style="display:flex">
     <button id="startBtn" disabled>対局開始</button>
   </div>
@@ -376,8 +414,10 @@
 </div>
 <div id="replayBar" hidden>
   <button id="prevRound">前局</button>
-  <button id="prevEvent" aria-label="前のイベント">◀</button>
-  <button id="nextEvent" aria-label="次のイベント">▶</button>
+  <button id="prevDecision" aria-label="前の自分の選択">&lt;&lt;</button>
+  <button id="prevEvent" aria-label="前のイベント">&lt;</button>
+  <button id="nextEvent" aria-label="次のイベント">&gt;</button>
+  <button id="nextDecision" aria-label="次の自分の選択">&gt;&gt;</button>
   <button id="nextRound">次局</button>
   <button id="analyzeBtn" disabled>解析</button>
   <button id="exitReplay" class="sub">終了</button>
@@ -842,7 +882,17 @@ function enterReplay() {
   const starts = [];
   events.forEach((e, i) => { if (e.type === 'start_kyoku') starts.push(i + 1); });
   if (!starts.length) { setStatus('牌譜に局がありません'); return; }
-  replay = { live: S, hands: oppHands, events, starts, open: true };
+  // My decision points for the << >> jump: the draw decisions the
+  // analysis button targets, plus my call / ron responses (a pass
+  // leaves no event, so it cannot be a stop). A stop is the pos
+  // BEFORE the decision event, same convention as analysis.
+  const decisions = [];
+  events.forEach((e, i) => {
+    if (e.actor === S.me && (isDecision(e) ||
+        e.type === 'pon' || e.type === 'daiminkan' || e.type === 'hora'))
+      decisions.push(i);
+  });
+  replay = { live: S, hands: oppHands, events, starts, decisions, open: true };
   hideFinal();
   hideCallBanner();
   $('replayBar').hidden = false;
@@ -907,11 +957,47 @@ function showAnalysis({req_id, data}) {
   if (played < 0) lines.push('● 実際　' + label(actual.type, actual.pai));
   panel.textContent = lines.join('\n');
 }
+// Step buttons repeat while held: one step on press, then after
+// a short delay a fast repeat until release. The click that
+// follows a pointer press is suppressed (the press already
+// acted); a keyboard click still works. preventDefault +
+// -webkit-touch-callout:none keep iOS long-press selection /
+// callout out of the way.
+function bindRepeat(id, fn) {
+  const el = $(id);
+  let delay = null, timer = null, suppress = false;
+  const stop = () => {
+    clearTimeout(delay); clearInterval(timer);
+    delay = timer = null;
+    setTimeout(() => { suppress = false; }, 0);
+  };
+  el.addEventListener('pointerdown', (e) => {
+    if (el.disabled) return;
+    e.preventDefault();
+    suppress = true;
+    fn();
+    delay = setTimeout(() => {
+      timer = setInterval(() => {
+        if (el.disabled) { stop(); return; }
+        fn();
+      }, 50);
+    }, 300);
+  });
+  for (const t of ['pointerup', 'pointercancel', 'pointerleave'])
+    el.addEventListener(t, stop);
+  el.addEventListener('contextmenu', (e) => { e.preventDefault(); stop(); });
+  el.addEventListener('click', (e) => {
+    if (suppress) { suppress = false; e.preventDefault(); return; }
+    fn();
+  });
+}
 function bindReplay() {
   $('analyzeBtn').addEventListener('click', requestAnalysis);
   $('replayBtn').addEventListener('click', enterReplay);
-  $('prevEvent').addEventListener('click', () => seek(replay.pos - 1));
-  $('nextEvent').addEventListener('click', () => seek(replay.pos + 1));
+  bindRepeat('prevEvent', () => seek(replay.pos - 1));
+  bindRepeat('nextEvent', () => seek(replay.pos + 1));
+  bindRepeat('prevDecision', () => seek(replay.prevDecision));
+  bindRepeat('nextDecision', () => seek(replay.nextDecision));
   $('prevRound').addEventListener('click', () => seek(replay.prev));
   $('nextRound').addEventListener('click', () => seek(replay.next));
   $('handToggle').addEventListener('click', () => {
@@ -991,6 +1077,10 @@ function seek(pos) {
   $('prevEvent').disabled = $('prevRound').disabled = !r.prev;
   $('nextEvent').disabled = pos === r.events.length;
   $('nextRound').disabled = !r.next;
+  r.prevDecision = r.decisions.filter(i => i < pos).pop();
+  r.nextDecision = r.decisions.find(i => i > pos);
+  $('prevDecision').disabled = r.prevDecision === undefined;
+  $('nextDecision').disabled = r.nextDecision === undefined;
   paintToggle($('handToggle'), '相手の手牌表示', r.open);
   setStatus(roundName() + ' ' + location + ': ' + describeEvent(r.events[pos - 1]));
 }
@@ -1169,7 +1259,10 @@ function applyEvent(e) {
       // Posted by the stream just before the hora event: the
       // winner's fu/han and concealed hand (without the winning
       // tile). The hand is revealed while the win banner dwells.
-      S.winInfo[e.actor] = { han: e.han, fu: e.fu, yakuman: e.yakuman };
+      S.winInfo[e.actor] = { han: e.han, fu: e.fu, yakuman: e.yakuman,
+        kazoe: e.kazoe, yaku: e.yaku || [], dora: e.dora || 0,
+        akadora: e.akadora || 0, nukidora: e.nukidora || 0,
+        uradora: e.uradora || 0 };
       S.reveal[e.actor] = e.tehai || [];
       S.revealPai[e.actor] = e.pai;
       break;
@@ -1197,6 +1290,21 @@ function applyEvent(e) {
       break;
     case 'ryukyoku': {
       S.turn = -1;
+      if (e.reason === 'nagashi mangan' && !replay && e.nagashi != null) {
+        // Same Tenhou-style panel as a win (auto-advance, no OK).
+        const deltas = e.deltas || [0, 0, 0];
+        const finalScores = e.scores ? e.scores.slice()
+          : S.scores.map((s, p) => s + deltas[p]);
+        const pts = e.nagashi === S.dealer ? 12000 : 8000;
+        showWinPanel([{
+          title: '流し満貫 ' + pts + '点∀',
+          sub: windName(e.nagashi) + ' ' + seatName(e.nagashi),
+          rows: [['流し満貫', '']],
+        }], deltas, finalScores, [e.nagashi]);
+        S.scores = finalScores;
+        dwell = WIN_DWELL_MS;
+        break;
+      }
       let msg = '流局';
       if (e.reason === 'nagashi mangan') {
         const pts = e.deltas ? e.deltas[e.nagashi] : 0;
@@ -1254,29 +1362,109 @@ function moveLines(deltas) {
   return parts.length ? '点数移動: ' + parts.join(' / ') : '';
 }
 
-// "30符4飜 " / "役満 " prefix for a win line, from the hora_detail
-// event. Empty when the detail is missing or unusable (no han).
-function fuHanText(info) {
-  if (!info) return '';
-  if (info.yakuman >= 1) {
-    const names = { 1: '役満', 2: 'ダブル役満', 3: 'トリプル役満' };
-    return (names[info.yakuman] || '役満×' + info.yakuman) + ' ';
-  }
-  if (info.han >= 1) return info.fu + '符' + info.han + '飜 ';
-  return '';
+/* ---- Tenhou-style win / nagashi result panel ---- */
+// Dwell for the result panel: 4s (was 3s for the old banner) so
+// the yaku list is readable; auto-advances, no OK button.
+const WIN_DWELL_MS = 4000;
+
+function windName(p) {
+  return { E: '東', S: '南', W: '西' }[windOf(p)];
 }
 
+// scoreHand's romaji yaku keys -> Japanese (yakuhai:X is split
+// per tile by the tracker). Unknown keys pass through as-is.
+const YAKU_NAMES = {
+  riichi: '立直', 'double riichi': 'ダブル立直', ippatsu: '一発',
+  'menzen tsumo': '門前清自摸和', tanyao: '断幺九', pinfu: '平和',
+  iipeikou: '一盃口', ryanpeikou: '二盃口', yakuhai: '役牌',
+  chiitoi: '七対子', honchantai: '混全帯幺九', junchantai: '純全帯幺九',
+  honitsu: '混一色', chinitsu: '清一色', honroutou: '混老頭',
+  shousangen: '小三元', ikkitsuukan: '一気通貫',
+  'sanshoku doukou': '三色同刻', toitoi: '対々和', sanankou: '三暗刻',
+  sankantsu: '三槓子', rinshan: '嶺上開花', haitei: '海底摸月',
+  houtei: '河底撈魚', chankan: '槍槓',
+  tenhou: '天和', chiihou: '地和', 'kokushi musou': '国士無双',
+  suuankou: '四暗刻', daisangen: '大三元', shousuushi: '小四喜',
+  daisuushi: '大四喜', tsuuiisou: '字一色', chinroutou: '清老頭',
+  ryuuiisou: '緑一色', 'chuuren poutou': '九蓮宝燈', suukantsu: '四槓子',
+};
+function yakuName(name) {
+  if (name.startsWith('yakuhai:'))
+    return '役牌 ' + { E: '東', S: '南', W: '西', N: '北',
+                       P: '白', F: '發', C: '中' }[name.slice(8)];
+  return YAKU_NAMES[name] || name;
+}
+
+// "40符3飜 2600点∀" / "満貫 8000点" / "役満 32000点∀" title.
+function winTitle(info, pts, isTsumo) {
+  const suffix = ' ' + pts + '点' + (isTsumo ? '∀' : '');
+  if (!info || !(info.han >= 1)) return pts + '点' + (isTsumo ? '∀' : '');
+  if (info.yakuman >= 1 && !info.kazoe) {
+    const names = { 1: '役満', 2: 'ダブル役満', 3: 'トリプル役満' };
+    return (names[info.yakuman] || '役満×' + info.yakuman) + suffix;
+  }
+  if (info.han >= 13) return '数え役満' + suffix;
+  if (info.han >= 11) return '三倍満' + suffix;
+  if (info.han >= 8) return '倍満' + suffix;
+  if (info.han >= 6) return '跳満' + suffix;
+  if (info.han >= 5 || info.fu * Math.pow(2, 2 + info.han) >= 2000)
+    return '満貫' + suffix;
+  return info.fu + '符' + info.han + '飜' + suffix;
+}
+
+// Yaku rows [[name, hanText], ...] including the dora breakdown.
+// Pattern yakuman rows carry no han text (the title says 役満);
+// the tracker guarantees the rows sum to the displayed han.
+function yakuRows(info) {
+  if (!info) return [];
+  const rows = (info.yaku || []).map((y) => [
+    yakuName(y.name),
+    info.yakuman >= 1 && !info.kazoe ? '' : y.han + '飜',
+  ]);
+  if (info.yakuman >= 1 && !info.kazoe) return rows;
+  if (info.dora) rows.push(['ドラ', info.dora + '飜']);
+  if (info.akadora) rows.push(['赤ドラ', info.akadora + '飜']);
+  if (info.uradora) rows.push(['裏ドラ', info.uradora + '飜']);
+  if (info.nukidora) rows.push(['抜きドラ', info.nukidora + '飜']);
+  return rows;
+}
+
+// blocks: [{title, sub, rows}] (two on a double ron); moves and
+// finalScores are per-seat; winners get the highlighted row.
+function showWinPanel(blocks, moves, finalScores, winners) {
+  hideCallBanner();
+  $('banner').style.display = 'none';
+  let html = '';
+  for (const b of blocks) {
+    html += '<div class="wp-title">' + b.title + '</div>' +
+      '<div class="wp-sub">' + b.sub + '</div><div class="wp-yaku">' +
+      b.rows.map((r) => '<div><span>' + r[0] +
+        '</span><span class="wp-han">' + r[1] + '</span></div>').join('') +
+      '</div>';
+  }
+  html += '<div class="wp-seats">' + [0, 1, 2].map((p) =>
+    '<div class="wp-seat' + (winners.includes(p) ? ' win' : '') + '">' +
+    '<span class="wp-wind">' + windName(p) + '</span>' +
+    '<span class="wp-name">' + seatName(p) + '</span>' +
+    '<span class="wp-score">' + finalScores[p] + '</span>' +
+    '<span class="wp-delta ' + (moves[p] > 0 ? 'plus' : moves[p] < 0 ? 'minus' : '') + '">' +
+    (moves[p] > 0 ? '+' : '') + moves[p] + '</span></div>').join('') + '</div>';
+  const panel = $('winPanel');
+  panel.innerHTML = html;
+  panel.style.display = 'flex';
+}
+function hideWinPanel() { $('winPanel').style.display = 'none'; }
+
 // Settles a win once the final scores are known: updates the score
-// chips, shows the hand value + who paid whom in the banner, and
-// returns the 3s dwell so the presentation stays on screen before
-// the next kyoku starts. No yaku list (by request).
+// chips, shows the Tenhou-style result panel, and returns the
+// dwell so the presentation stays on screen before the next
+// kyoku starts.
 function finishWin(finalScores) {
   const pw = S.pendingWin;
   S.pendingWin = null;
   const moves = finalScores.map((s, p) => s - pw.prev[p]);
   S.scores = finalScores;
-  const lines = [];
-  for (const w of pw.wins) {
+  const blocks = pw.wins.map((w) => {
     const isTsumo = w.actor === w.target;
     let pts;
     if (isTsumo) {
@@ -1290,14 +1478,18 @@ function finishWin(finalScores) {
       // value + 200 per honba); strip the honba part.
       pts = (w.deltas ? w.deltas[w.actor] : 0) - 200 * S.honba;
     }
-    lines.push((isTsumo ? 'ツモ！ ' : 'ロン！ ') + seatName(w.actor) +
-               ' ' + fuHanText(S.winInfo[w.actor]) + pts + '点');
-  }
-  const mv = moveLines(moves);
-  if (mv) lines.push(mv);
-  showBanner(lines.join('\n'));
+    const info = S.winInfo[w.actor];
+    return {
+      title: winTitle(info, pts, isTsumo),
+      sub: windName(w.actor) + ' ' + seatName(w.actor) +
+        (isTsumo ? ' ツモ' : ' ロン（放銃 ' + windName(w.target) + ' ' +
+          seatName(w.target) + '）'),
+      rows: yakuRows(info),
+    };
+  });
+  showWinPanel(blocks, moves, finalScores, pw.wins.map((w) => w.actor));
   render();
-  return 3000;
+  return WIN_DWELL_MS;
 }
 
 /* ================= rendering ================= */
@@ -1310,9 +1502,10 @@ function setStatus(t, mine) {
 }
 function showBanner(t) {
   hideCallBanner(); // the win / draw presentation wins the screen
+  hideWinPanel();
   const b = $('banner'); b.textContent = t; b.style.display = 'block';
 }
-function hideBanner() { $('banner').style.display = 'none'; }
+function hideBanner() { $('banner').style.display = 'none'; hideWinPanel(); }
 
 /* Pon / kan shout banner: big text that pops in and fades out
    (~1s). All kans are just 「カン」-- daiminkan / ankan / kakan
@@ -1323,6 +1516,7 @@ function showCall(text) {
   if (replay) return;
   if (S && S.pendingWin) return;
   if ($('banner').style.display === 'block') return;
+  if ($('winPanel').style.display === 'flex') return;
   const cb = $('callBanner');
   cb.textContent = text;
   cb.style.display = 'block';
@@ -1929,6 +2123,12 @@ function init() {
     return;
   }
   buildToggles();
+  // Belt and braces against iOS double-tap zoom (touch-action:
+  // manipulation + viewport user-scalable=no are the main fix):
+  // swallow dblclick and Safari's gesture events. Discard
+  // double-taps are timed click pairs and unaffected.
+  document.addEventListener('dblclick', (e) => e.preventDefault());
+  document.addEventListener('gesturestart', (e) => e.preventDefault());
   $('reloadBtn').addEventListener('click', () => window.location.reload());
   try {
     worker = new Worker('game-worker.js');

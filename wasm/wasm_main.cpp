@@ -12,8 +12,13 @@
 // (it sees the unredacted stream) for three UI features:
 //   * at a hora it posts a "hora_detail" event just before the hora
 //     line, carrying the winner's concealed hand (so the UI can
-//     reveal it during the win presentation) and the hand's fu /
-//     han / yakuman count.
+//     reveal it during the win presentation), the hand's fu /
+//     han / yakuman count, and the yaku list with the dora /
+//     akadora / nukidora / uradora breakdown for the Tenhou-style
+//     result panel. Uradora is the reconciled han minus everything
+//     visible, so the rows always sum to the displayed han (within
+//     a payment plateau it can undercount by the same 1 han the
+//     han itself can).
 //   * fu/han are recomputed with the engine's own scoreHand on the
 //     tracked state, mirroring sim/engine.cpp's evalWin (including
 //     the situational-yaku path). The only inputs the event stream
@@ -378,12 +383,23 @@ private:
         const bool dealerWin = (w == dealer_);
 
         int han = 0, fu = 0, yakuman = 0;
+        // Yaku rows for the result panel: scoreHand's list (romaji
+        // keys, the page maps them to Japanese) plus the
+        // situational yaku evalWin adds on top. Dora counts ride
+        // along separately; uradora is derived after the han
+        // reconciliation below.
+        std::vector<sanma::YakuHan> yakuRows;
+        int doraN = 0, akaN = 0, nukiN = 0;
         const sanma::ScoreResult sr =
             sanma::scoreHand(closed, melds, win.type, ctx);
         if (sr.win) {
             han = sr.han;
             fu = sr.fu;
             yakuman = sr.yakuman;
+            yakuRows = sr.yaku;
+            doraN = sr.dora;
+            akaN = sr.akadora;
+            nukiN = sr.nukidora;
             if (sit != Sit::None && yakuman == 0) ++han; // evalWin
         } else if (sit != Sit::None) {
             // Situational yaku as the only yaku (evalWin's path):
@@ -408,7 +424,20 @@ private:
                 }
                 fu = f;
                 han = 1 + dora;
+                akaN = redFives;
+                nukiN = nuki_[w];
+                doraN = dora - akaN - nukiN;
             }
+        }
+        // The situational yaku is a row of its own (scoreHand does
+        // not know about it). Pattern yakuman already carry their
+        // rows; a situational yaku never stacks on one.
+        if (sit != Sit::None && sr.yakuman == 0 && han > 0) {
+            const char* name = sit == Sit::Rinshan   ? "rinshan"
+                               : sit == Sit::Haitei  ? "haitei"
+                               : sit == Sit::Houtei  ? "houtei"
+                                                     : "chankan";
+            yakuRows.push_back({name, 1});
         }
 
         // Reconcile against the points that actually moved (the
@@ -446,6 +475,60 @@ private:
             }
         }
 
+        // Split a bare "yakuhai" row into per-tile rows
+        // ("yakuhai:F" etc.) when the honor triplets in the full
+        // hand account for exactly its han, like Tenhou's
+        // 役牌 發. A pair never counts: only triplets / kans.
+        {
+            Counts full = fullCounts(hand_[w], melds_[w]);
+            if (!tsumo && win.type >= 0) full[win.type]++;
+            const int seatWind = seatWindOf(w, dealer_);
+            std::vector<sanma::YakuHan> split;
+            for (const auto& y : yakuRows) {
+                if (y.name != "yakuhai") {
+                    split.push_back(y);
+                    continue;
+                }
+                std::vector<sanma::YakuHan> tiles;
+                int sum = 0;
+                for (int t = 27; t < 34; ++t) {
+                    if (full[t] < 3) continue;
+                    int h = (t >= 31) ? 1 : 0; // dragons
+                    if (t == seatWind) ++h;
+                    if (t == roundWind_) ++h;
+                    if (h == 0) continue;
+                    tiles.push_back(
+                        {std::string("yakuhai:") + "ESWNPFC"[t - 27], h});
+                    sum += h;
+                }
+                if (sum == y.han && !tiles.empty())
+                    split.insert(split.end(), tiles.begin(), tiles.end());
+                else
+                    split.push_back(y);
+            }
+            yakuRows = split;
+        }
+
+        // Uradora = reconciled han minus everything visible. The
+        // rows then always sum to the displayed han; inside a
+        // payment plateau the ura row can undercount by the same
+        // 1 han the han itself can. A negative remainder (the
+        // reconciliation picked a lower han) trims the dora rows.
+        int uraN = 0;
+        const bool kazoe = yakuman >= 1 && sr.yakuman == 0;
+        if (sr.yakuman == 0 && han > 0) {
+            int known = doraN + akaN + nukiN;
+            for (const auto& y : yakuRows) known += y.han;
+            uraN = han - known;
+            if (uraN < 0) {
+                doraN = std::max(0, doraN + uraN);
+                uraN = 0;
+            }
+        }
+        json yakuJson = json::array();
+        for (const auto& y : yakuRows)
+            yakuJson.push_back({{"name", y.name}, {"han", y.han}});
+
         // Concealed hand without the winning tile (the UI appends
         // the winning tile itself, like a drawn tile).
         std::vector<PhysTile> concealed = hand_[w];
@@ -457,6 +540,12 @@ private:
                   {"han", han},
                   {"fu", fu},
                   {"yakuman", yakuman},
+                  {"kazoe", kazoe},
+                  {"yaku", yakuJson},
+                  {"dora", doraN},
+                  {"akadora", akaN},
+                  {"nukidora", nukiN},
+                  {"uradora", uraN},
                   {"tehai", tehai},
                   {"pai", e.value("pai", "")}});
 

@@ -136,6 +136,18 @@ function onLiveEvent(e) {
         fail(`hora #${horaCount}: detail han=${d.han} (fu=${d.fu})`);
       if (d.yakuman === 0 && !(d.fu >= 20 && (d.fu % 10 === 0 || d.fu === 25)))
         fail(`hora #${horaCount}: implausible fu=${d.fu}`);
+      // Result-panel rows: yaku list + dora breakdown must sum to
+      // the displayed han (pattern yakuman rows carry 13 each).
+      if (!Array.isArray(d.yaku) || !d.yaku.length)
+        fail(`hora #${horaCount}: detail has no yaku list`);
+      else if (!(d.yakuman >= 1 && !d.kazoe)) {
+        const rowSum = d.yaku.reduce((a, y) => a + y.han, 0) +
+          (d.dora || 0) + (d.akadora || 0) + (d.nukidora || 0) +
+          (d.uradora || 0);
+        if (rowSum !== d.han)
+          fail(`hora #${horaCount}: yaku rows sum ${rowSum} != han ${d.han} ` +
+               JSON.stringify(d.yaku));
+      }
       const tsumo = e.actor === e.target;
       let actual;
       if (!tsumo) {
