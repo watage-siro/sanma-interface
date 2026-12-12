@@ -9,7 +9,7 @@
   View を受けて Action を返す）。人間もこの1プレイヤーとして実装できる。
 - EV席の速度：SIMプロファイルで1半荘 約13秒（1判断あたり実戦では
   数十〜数百ms）。人間対戦の待ち時間としては実用範囲。
-- 置き場所：GitHub の空リポジトリ watage-siro/sanma-interface（2026-12-06 作成済み）。
+- 置き場所：GitHub の空リポジトリ watage-siro/sanma-interface（2026-12-06 作成済み。2026-12-12 に watage-siro/watai-play へリネーム）。
 - 牌画像：麻雀レビュー検討リストで使用中の CC0（FluffyStuff製）SVG を流用可能。
 
 ## 方針案（推奨）

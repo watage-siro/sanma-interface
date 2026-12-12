@@ -62,7 +62,7 @@ Vercel 等の静的ホスティングに web/ を置く場合も vercel.json の
 
 ## デプロイ（Vercel）
 
-GitHub リポジトリ（watage-siro/sanma-interface）のルートに vercel.json が
+GitHub リポジトリ（watage-siro/watai-play）のルートに vercel.json が
 あり、Vercel でこのリポジトリを Import すればそのままデプロイできる：
 
 - game.wasm はバイナリのため GitHub には `web/game.wasm.b64`
